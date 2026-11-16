@@ -40,6 +40,7 @@ The plugin-based design ensures applications only load the functionality they ne
 | KMS Encryption                 | Transparently encrypts and decrypts individual table columns using data keys held in AWS KMS. See [KMS Encryption Plugin](https://aws.github.io/aws-advanced-wrapper-docs/ruby/using-plugins/kms-encryption).                          |
 | Federated Auth                 | Authenticates using federated identity providers (e.g. ADFS) via AWS IAM to generate short-lived database credentials. See [Federated Auth Plugin](https://aws.github.io/aws-advanced-wrapper-docs/ruby/using-plugins/federated-auth). |
 | Okta                           | Authenticates using Okta as the identity provider to generate short-lived IAM-based database credentials. See [Okta Plugin](https://aws.github.io/aws-advanced-wrapper-docs/ruby/using-plugins/okta-auth).                             |
+| Connection Lifetime            | Replaces or closes a connection once it has been open for `connection_lifetime_sec`, checked before the next call that reaches the database.                                                                                           |
 
 > [!IMPORTANT]
 > **`iam` and `secrets_manager` are mutually exclusive.** Only one authentication plugin may be active at a time. Configuring both will raise a `PluginConflictError` at connection initialization.
