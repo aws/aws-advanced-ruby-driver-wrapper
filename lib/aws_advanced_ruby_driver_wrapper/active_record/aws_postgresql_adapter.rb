@@ -63,22 +63,36 @@ module ActiveRecord
         superclass.native_database_types.merge(datetime: NATIVE_DATABASE_TYPES[datetime_type])
       end
 
+      # SQLSTATEs and FATAL-message signals for an authentication/authorization rejection (invalid
+      # password, PAM failure, pg_hba.conf rejection). A failed *connect* usually carries no result, so
+      # the message text is the reliable signal and the SQLSTATE is only a bonus when one is present.
+      AUTH_REJECTION_SQLSTATES = %w[28P01 28000].freeze
+      AUTH_REJECTION_MESSAGE = /password authentication failed|PAM authentication failed|pg_hba\.conf/
+
       # Note that this config includes wrapper properties.
       #
-      # Translates connection errors the same way the parent adapter does, so ActiveRecord can tell a
-      # missing database (which db:prepare creates) or rejected credentials from other failures.
+      # Mirrors the parent PostgreSQLAdapter.new_client so ActiveRecord can tell a missing database
+      # (which db:prepare creates) or rejected credentials from other failures.
       def self.new_client(config)
         AwsAdvancedRubyDriverWrapper::WrapperPgConnection.new(**config)
       rescue ::PG::Error => e
         dbname, user, host = config.values_at(:dbname, :user, :host)
         # The postgres maintenance database always exists, so a failure there is not a missing database.
         raise ActiveRecord::ConnectionNotEstablished, e.message if dbname == 'postgres'
-        raise ActiveRecord::NoDatabaseError.db_error(dbname) if dbname && e.message.include?(dbname)
+        raise ActiveRecord::NoDatabaseError.db_error(dbname) if dbname && e.message.include?(dbname) && !auth_rejection?(e)
         raise ActiveRecord::DatabaseConnectionError.username_error(user) if user && e.message.include?(user)
         raise ActiveRecord::DatabaseConnectionError.hostname_error(host) if host && e.message.include?(host)
 
         raise ActiveRecord::ConnectionNotEstablished, e.message
       end
+
+      # @return [Boolean] whether the PG error is an authentication/authorization rejection, by SQLSTATE
+      #   when the error carries a result and otherwise by its canonical FATAL text.
+      def self.auth_rejection?(error)
+        sqlstate = error.result&.error_field(PG::PG_DIAG_SQLSTATE)
+        AUTH_REJECTION_SQLSTATES.include?(sqlstate) || error.message.match?(AUTH_REJECTION_MESSAGE)
+      end
+      private_class_method :auth_rejection?
 
       def connect
         @connection_broken = false
@@ -97,6 +111,43 @@ module ActiveRecord
         return false if @connection_broken
 
         super
+      rescue AwsAdvancedRubyDriverWrapper::Errors::FailoverSuccessError => e
+        # ActiveRecord probes the raw connection here, outside with_raw_connection, so the wrapper's error
+        # would skip translate_exception. No statement of the caller's was in flight, so after forgetting the
+        # statements prepared on the replaced connection and reconfiguring, the connection is usable on the
+        # new instance. Callers such as the pool reaper expect a boolean, not an error.
+        translate_exception(e, message: e.message, sql: nil, binds: [])
+        true
+      rescue AwsAdvancedRubyDriverWrapper::Errors::TransactionStateUnknownError => e
+        translated = translate_exception(e, message: e.message, sql: nil, binds: [])
+        # An ActiveRecord transaction lost with the old connection must reach the caller's transaction block,
+        # or the rest of the block would run in autocommit. Without one (the pool reaper and keepalive only
+        # see connections whose transactions have ended), answer false so the connection is replaced.
+        raise translated if transaction_open?
+
+        false
+      rescue AwsAdvancedRubyDriverWrapper::Errors::FailoverFailedError => e
+        # Translating marks the connection broken; false makes ActiveRecord replace it.
+        translate_exception(e, message: e.message, sql: nil, binds: [])
+        false
+      end
+
+      # ActiveRecord resets the raw connection directly, outside with_raw_connection, so a failover raised
+      # by the wrapper would skip translate_exception here, as in active?.
+      def reset!
+        super
+      rescue AwsAdvancedRubyDriverWrapper::Errors::FailoverSuccessError,
+             AwsAdvancedRubyDriverWrapper::Errors::TransactionStateUnknownError
+        # The wrapper is now connected to the new writer; finish the reset there, which also forgets the
+        # statements prepared on the replaced connection and resets the transaction state. Nothing is lost:
+        # a reset discards the session and rolls back any open transaction anyway.
+        begin
+          super
+        rescue AwsAdvancedRubyDriverWrapper::Errors::FailoverFailedError => e
+          raise translate_exception(e, message: e.message, sql: nil, binds: [])
+        end
+      rescue AwsAdvancedRubyDriverWrapper::Errors::FailoverFailedError => e
+        raise translate_exception(e, message: e.message, sql: nil, binds: [])
       end
 
       # Used by db:drop, db:reset, db:test:prepare and db:purge. ActiveRecord disconnects its own

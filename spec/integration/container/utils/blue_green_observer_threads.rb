@@ -64,7 +64,7 @@ module Integration
 
     def query_server_identity(driver, conn)
       sql = case driver
-            when TestDriver::MYSQL then 'SELECT @@aurora_server_id'
+            when TestDriver::MYSQL2, TestDriver::TRILOGY then 'SELECT @@aurora_server_id'
             when TestDriver::PG then 'SELECT inet_server_addr()::text'
             else raise "Unsupported driver: #{driver}"
             end
@@ -73,6 +73,27 @@ module Integration
       return nil if row.nil?
 
       row.values.first&.to_s
+    end
+
+    # Reliable per-server identity for the invalidation probes. Unlike query_server_identity's
+    # @@aurora_server_id (the instance identifier, which a Blue/Green switchover renames green->blue
+    # so a promoted-green instance reports the old blue name), @@server_uuid is stable per physical
+    # server. PG's inet_server_addr() is IP-based and already distinguishes the hosts. This lets a
+    # probe confirm its recovery connection actually landed on green rather than old blue.
+    def query_probe_identity(driver, conn)
+      sql = case driver
+            when TestDriver::MYSQL2, TestDriver::TRILOGY then 'SELECT @@server_uuid'
+            when TestDriver::PG then 'SELECT inet_server_addr()::text'
+            else raise "Unsupported driver: #{driver}"
+            end
+      result = DriverHelper.execute(driver, conn, sql)
+      row = result.first
+      return nil if row.nil?
+
+      row.values.first&.to_s
+    rescue StandardError => e
+      LOGGER.debug { "query_probe_identity failed: #{e.class}: #{e.message}" }
+      nil
     end
 
     def nano_time
@@ -120,7 +141,7 @@ module Integration
         conn = nil
         begin
           sleep_sql = case driver
-                      when TestDriver::MYSQL then 'SELECT SLEEP(5)'
+                      when TestDriver::MYSQL2, TestDriver::TRILOGY then 'SELECT SLEEP(5)'
                       when TestDriver::PG then 'SELECT pg_catalog.pg_sleep(5)'
                       end
 
@@ -148,11 +169,7 @@ module Integration
             rescue StandardError => e
               end_t = nano_time
               results.wrapper_pre_switchover_execute_times << TimeHolder.new(start_time: start_t, end_time: end_t, error: e.message)
-              closed = case driver
-                       when TestDriver::PG then conn.finished?
-                       when TestDriver::MYSQL then conn.closed?
-                       end
-              break if closed
+              break if connection_closed?(driver, conn)
             end
             sleep(1)
           end
@@ -163,9 +180,7 @@ module Integration
 
           until stop.true?
             begin
-              if conn.nil? || (driver == TestDriver::PG ? conn.finished? : conn.closed?)
-                conn = DriverHelper.wrapper_connect(driver, **config)
-              end
+              conn = DriverHelper.wrapper_connect(driver, **config) if connection_closed?(driver, conn)
               start_t = nano_time
               DriverHelper.execute(driver, conn, sleep_sql)
               end_t = nano_time
@@ -178,6 +193,161 @@ module Integration
               conn = nil
             end
             sleep(1)
+          end
+        rescue StandardError => e
+          global.unhandled_exceptions << e
+        ensure
+          safe_close(driver, conn)
+          finish_latch.count_down
+        end
+      end
+    end
+
+    # Maximum time a probe waits for the drop-blue-connections marker to become active before issuing
+    # its single first-use query. The status provider activates the marker before it stores the
+    # POST/COMPLETED status (and switchover_done is only set after that), so the marker is normally
+    # already active; this is just a bounded safety margin, not a per-query retry window.
+    INVALIDATION_SETTLE_NS = 15 * 1_000_000_000
+
+    # Waits until the drop-blue-connections marker for this deployment is active (or the deadline),
+    # reading the shared storage the BG plugin writes it to. This makes the probe's first-use query
+    # deterministic: it runs once, after the marker is confirmed active, rather than polling the
+    # connection and hoping to catch the invalidation.
+    def wait_for_drop_marker_active(config, stop)
+      bgd_id = config[:bgd_id].to_s.strip.downcase
+      return if bgd_id.empty?
+
+      bg = AwsAdvancedRubyDriverWrapper::Plugins::BlueGreen::BlueGreenPlugin
+      storage = AwsAdvancedRubyDriverWrapper::Services::CoreServices.storage_service
+      marker_key = bg.drop_marker_key(bgd_id)
+      deadline = nano_time + INVALIDATION_SETTLE_NS
+
+      until stop.true? || nano_time > deadline
+        begin
+          marker = storage.get(bg::DROP_MARKER_NAME, marker_key, register_access: false)
+          break if marker.respond_to?(:active?) && marker.active?
+        rescue ArgumentError
+          # Marker partition not registered yet — keep waiting.
+        end
+        sleep(0.2)
+      end
+    end
+
+    # Stale-connection invalidation probe. Opens a wrapper connection to blue BEFORE the switchover and
+    # holds it idle (no queries) across the whole switchover — the closest analogue to a connection left
+    # sitting in a pool. Once the switchover is confirmed done, it issues the connection's FIRST query:
+    # the BG plugin must invalidate the stale connection so this raises an explicit error instead of
+    # serving a (possibly stale) read. It then reconnects and confirms a query succeeds on green. Works
+    # identically on Aurora and RDS Multi-AZ (plain 'bg' combo — no failover).
+    def build_invalidation_probe_thread(host_id:, driver:, config:, start_latch:, stop:, finish_latch:, results:, global:)
+      Thread.new do
+        Thread.current.name = "InvalidationProbe@#{host_id}"
+        conn = nil
+        begin
+          begin
+            conn = open_wrapper_with_retry(driver, config)
+            # Capture the identity of the blue server this connection was opened to, so recovery can be
+            # confirmed to land on green. Querying here is fine — the connection still predates the
+            # switchover and sits idle until it is exercised afterward.
+            results.original_identity.set(query_probe_identity(driver, conn))
+          rescue StandardError => e
+            LOGGER.warn { "[InvalidationProbe@#{host_id}] Initial connection failed: #{e.class}: #{e.message}" }
+            start_latch.count_down
+            raise e
+          end
+          sleep(1)
+          start_latch.count_down
+          start_latch.wait(300)
+
+          # Stay idle through the switchover — do not touch the connection until it is confirmed done.
+          sleep(0.5) until stop.true? || global.switchover_done? || global.rollback?
+          next unless global.switchover_done? && !global.rollback?
+
+          # Wait for the drop marker to be active, then issue exactly one query. The first use of the
+          # idle, pre-switchover blue connection must raise an explicit error (invalidation), never
+          # serve a (possibly stale) read.
+          wait_for_drop_marker_active(config, stop)
+          start_t = nano_time
+          begin
+            DriverHelper.execute(driver, conn, 'SELECT 1')
+            results.first_use.set(TimeHolder.new(start_t, nano_time, nil))
+          rescue StandardError => e
+            results.first_use.set(TimeHolder.new(start_t, nano_time, e.message))
+          end
+
+          # Recovery: a fresh connection must be routed to green and succeed, so the app keeps running.
+          safe_close(driver, conn)
+          conn = nil
+          start_t = nano_time
+          begin
+            conn = DriverHelper.wrapper_connect(driver, **config)
+            DriverHelper.execute(driver, conn, 'SELECT 1')
+            results.recovery_identity.set(query_probe_identity(driver, conn))
+            results.recovery.set(TimeHolder.new(start_t, nano_time, nil))
+          rescue StandardError => e
+            results.recovery.set(TimeHolder.new(start_t, nano_time, e.message))
+          end
+        rescue StandardError => e
+          global.unhandled_exceptions << e
+        ensure
+          safe_close(driver, conn)
+          finish_latch.count_down
+        end
+      end
+    end
+
+    # Stale-connection invalidation probe for the bg,failover combo (Aurora only). Like the plain probe
+    # it opens a blue connection before the switchover and holds it idle, but here the first use after
+    # the switchover should surface the invalidation as a FailoverSuccessError while the failover plugin
+    # reconnects the SAME connection in place — no manual reconnect — landing on green.
+    def build_invalidation_failover_probe_thread(host_id:, driver:, config:, start_latch:, stop:, finish_latch:, results:, global:)
+      Thread.new do
+        Thread.current.name = "InvalidationFailoverProbe@#{host_id}"
+        conn = nil
+        begin
+          begin
+            conn = open_wrapper_with_retry(driver, config)
+            results.original_identity.set(query_probe_identity(driver, conn))
+          rescue StandardError => e
+            LOGGER.warn { "[InvalidationFailoverProbe@#{host_id}] Initial connection failed: #{e.class}: #{e.message}" }
+            start_latch.count_down
+            raise e
+          end
+          sleep(1)
+          start_latch.count_down
+          start_latch.wait(300)
+
+          sleep(0.5) until stop.true? || global.switchover_done? || global.rollback?
+          next unless global.switchover_done? && !global.rollback?
+
+          # Wait for the drop marker to be active, then issue exactly one query. With the failover
+          # plugin enabled the invalidation surfaces as FailoverSuccessError and the plugin reconnects
+          # `conn` in place.
+          wait_for_drop_marker_active(config, stop)
+          start_t = nano_time
+          begin
+            DriverHelper.execute(driver, conn, 'SELECT 1')
+            results.first_use.set(TimeHolder.new(start_t, nano_time, nil))
+          rescue AwsAdvancedRubyDriverWrapper::Errors::FailoverSuccessError => e
+            results.first_use.set(TimeHolder.new(start_t, nano_time, e.message))
+            results.failover_reconnected.make_true
+          rescue StandardError => e
+            results.first_use.set(TimeHolder.new(start_t, nano_time, e.message))
+          end
+
+          # No manual reconnect: the failover plugin should have reconnected `conn` in place. The next
+          # query must succeed on that same connection, and it must land on green. Record the query
+          # outcome and the identity separately so a failed identity read is not mistaken for a failed
+          # in-place query (or for landing on blue).
+          if results.failover_reconnected.true?
+            start_t = nano_time
+            begin
+              DriverHelper.execute(driver, conn, 'SELECT 1')
+              results.post_failover_query.set(TimeHolder.new(start_t, nano_time, nil))
+              results.post_failover_identity.set(query_probe_identity(driver, conn))
+            rescue StandardError => e
+              results.post_failover_query.set(TimeHolder.new(start_t, nano_time, e.message))
+            end
           end
         rescue StandardError => e
           global.unhandled_exceptions << e
@@ -284,6 +454,62 @@ module Integration
       end
     end
 
+    # Variant of build_wrapper_blue_host_verification_thread for a pg verify-full connection whose
+    # socket is pinned to the instance IP (hostaddr) during switchover while the certificate is still
+    # verified against the hostname. Deliberately non-fatal: an initial or steady-state TLS failure is
+    # recorded as a failed HostVerificationResult and never propagated to global.unhandled_exceptions,
+    # so a misconfigured CA bundle cannot fail unrelated examples. The orchestrator gates this on pg +
+    # a configured CA bundle.
+    def build_wrapper_tls_host_verification_thread(host_id:, driver:, config:, start_latch:, stop:, finish_latch:, results:, global:)
+      Thread.new do
+        Thread.current.name = "WrapperTlsHostVerify@#{host_id}"
+        conn = nil
+        original_identity = nil
+        begin
+          begin
+            conn = DriverHelper.wrapper_connect(driver, **config)
+            original_identity = query_server_identity(driver, conn)
+          rescue StandardError => e
+            LOGGER.warn { "[WrapperTlsHostVerify@#{host_id}] Initial verify-full connection failed: #{e.class}: #{e.message}" }
+          ensure
+            safe_close(driver, conn)
+            conn = nil
+          end
+
+          start_latch.count_down
+          start_latch.wait(300)
+
+          until stop.true?
+            begin
+              conn = DriverHelper.wrapper_connect(driver, **config)
+              connected_identity = query_server_identity(driver, conn)
+              results.host_verification_results << HostVerificationResult.new(
+                timestamp: nano_time,
+                connected_host: connected_identity,
+                original_blue_ip: original_identity,
+                connected_to_blue: !original_identity.nil? && connected_identity == original_identity,
+                error: nil
+              )
+            rescue StandardError => e
+              results.host_verification_results << HostVerificationResult.new(
+                timestamp: nano_time,
+                connected_host: nil,
+                original_blue_ip: original_identity,
+                connected_to_blue: false,
+                error: e.message
+              )
+            end
+            safe_close(driver, conn)
+            conn = nil
+            sleep(1)
+          end
+        ensure
+          safe_close(driver, conn)
+          finish_latch.count_down
+        end
+      end
+    end
+
     # Blue DNS monitoring: polls Resolv.getaddress, records when IP changes.
     def build_blue_dns_thread(host_id:, host:, start_latch:, stop:, finish_latch:, results:, global:)
       Thread.new do
@@ -336,7 +562,8 @@ module Integration
           until stop.true? || nano_time > deadline
             break if global.switchover_done? || global.rollback?
 
-            conn = open_direct_connection_with_retry(driver, config) if conn.nil?
+            conn = safe_reconnect(driver, conn, config, host_id: "DirectTopology@#{host_id}", wrapper: false)
+            next if conn.nil?
 
             begin
               rows = DriverHelper.execute(driver, conn, query)
@@ -561,12 +788,27 @@ module Integration
       end
     end
 
-    # Reconnects a wrapper connection if the current one is nil or closed.
-    # Returns the existing connection if still alive, or a new connection otherwise.
-    def reconnect_if_needed(driver, conn, config)
-      return conn unless conn.nil? || (driver == TestDriver::PG ? conn.finished? : conn.closed?)
+    # True when +conn+ is nil or the driver reports it closed/finished.
+    def connection_closed?(driver, conn)
+      return true if conn.nil?
 
-      DriverHelper.wrapper_connect(driver, **config)
+      driver == TestDriver::PG ? conn.finished? : conn.closed?
+    end
+
+    # Ensures +conn+ is live, reconnecting if it is nil or closed. Returns the existing
+    # connection when still alive. A reconnect failure here is expected while blue/green
+    # endpoints come and go during switchover, so it is swallowed: the stale connection
+    # is closed and nil is returned, and the caller retries on its next loop iteration
+    # rather than the error killing the monitor thread and surfacing as an unhandled
+    # exception. Pass wrapper: false to reconnect through the raw driver.
+    def safe_reconnect(driver, conn, config, host_id:, wrapper: true)
+      return conn unless connection_closed?(driver, conn)
+
+      safe_close(driver, conn)
+      wrapper ? open_wrapper_with_retry(driver, config) : open_direct_connection_with_retry(driver, config)
+    rescue StandardError => e
+      LOGGER.debug { "[#{host_id}] reconnect failed: #{e.class}: #{e.message}" }
+      nil
     end
 
     # bg,failover executing thread: queries with bg,failover plugins, records failover events.
@@ -588,6 +830,14 @@ module Integration
           start_latch.wait(300)
 
           until stop.true?
+            if connection_closed?(driver, conn)
+              conn = safe_reconnect(driver, conn, config, host_id: "WrapperBGFailover@#{host_id}")
+              if conn.nil?
+                sleep(0.5)
+                next
+              end
+            end
+
             begin
               DriverHelper.execute(driver, conn, 'SELECT 1')
               if failover_occurred
@@ -603,9 +853,11 @@ module Integration
             rescue AwsAdvancedRubyDriverWrapper::Errors::BlueGreenTimeoutError => e
               results.bg_timeout_errors << { timestamp: nano_time, message: e.message }
             rescue StandardError => e
-              # Other errors during transition — log but don't record as specific failures
+              # Other errors during transition — log but don't record as specific failures.
+              # Drop the connection; the top-of-loop guard reconnects on the next iteration.
               LOGGER.debug { "[WrapperBGFailover@#{host_id}] #{e.class}: #{e.message}" }
-              conn = reconnect_if_needed(driver, conn, config)
+              safe_close(driver, conn)
+              conn = nil
             end
             sleep(0.5)
           end
