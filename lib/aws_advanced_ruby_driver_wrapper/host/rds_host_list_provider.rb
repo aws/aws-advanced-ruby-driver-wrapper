@@ -94,7 +94,6 @@ module AwsAdvancedRubyDriverWrapper
             service_container: @service_container,
             cluster_id: @cluster_id,
             instance_template: @instance_template,
-            instance_host_pattern_missing: instance_host_pattern_missing?,
             topology_utils: @topology_utils,
             monitoring_driver_props: @monitoring_driver_props,
             monitoring_wrapper_props: @monitoring_wrapper_props
@@ -113,7 +112,8 @@ module AwsAdvancedRubyDriverWrapper
       # Whether DB instance hosts can't be derived from the topology. This is the case when the connection
       # host isn't a recognized RDS endpoint and cluster_instance_host_pattern isn't set: the instance template
       # is then a bare '?', so instance hosts are bare instance identifiers that usually don't resolve. An
-      # explicitly set '?' pattern doesn't count, since bare identifiers may resolve in the user's environment.
+      # explicitly set '?' pattern doesn't count: it is how users whose environment resolves bare instance
+      # identifiers (e.g. through a DNS search domain) opt out of the warning and of failing over immediately.
       #
       # @return [Boolean]
       def instance_host_pattern_missing?

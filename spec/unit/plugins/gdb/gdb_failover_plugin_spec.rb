@@ -147,12 +147,13 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::Gdb::GdbFailoverPlugin do
 
         message = log_output.string
         expect(message).to include('WARN')
-        expect(message).to include("'10.0.0.12' is not a recognized RDS endpoint, cluster_instance_host_pattern is not set")
+        expect(message).to include("'10.0.0.12' is not a recognized RDS endpoint and cluster_instance_host_pattern is not set")
         expect(message).to include('regional cluster rather than an Aurora Global Database')
         expect(message).to include('global_cluster_instance_host_patterns does not apply')
-        expect(message).to include('failover will fail with FailoverFailedError')
+        expect(message).to include('Failover will fail with FailoverFailedError')
         expect(message).to include("set wrapper_dialect to 'global-aurora-pg'")
         expect(message).to include('only detected when it spans more than one region')
+        expect(message).to include('and set global_cluster_instance_host_patterns.')
         expect(message).to include('use the failover plugin instead, and set cluster_instance_host_pattern')
       end
     end
@@ -177,27 +178,17 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::Gdb::GdbFailoverPlugin do
     end
 
     context 'during failover' do
-      let(:dns_error) { StandardError.new("Unknown MySQL server host 'instance-1' (8)") }
-
       before { plugin.connect(initial_host, props, true, -> { connection }) }
 
-      it 'raises FailoverFailedError when the topology monitor reports an unresolvable instance host' do
-        monitor_error = errors::UnresolvableInstanceHostError.new('instance-1', '10.0.0.12')
-        allow(host_service).to receive(:force_refresh_host_list?).and_raise(monitor_error)
-
-        expect { plugin.send(:failover) }.to raise_error(errors::FailoverFailedError, /cluster_instance_host_pattern/)
-      end
-
-      it 'fails fast when a host it connects to cannot be resolved' do
-        # The IP connection host isn't a writer endpoint, so the mode defaults to home_reader_or_writer.
-        allow(dialect_service).to receive(:unknown_host_error?).with(dns_error).and_return(true)
-        allow(retry_util).to receive(:connect_to_allowed_host) do |*, on_connect_error:, **|
-          on_connect_error.call(host_info('instance-1', host_role::WRITER), dns_error)
-        end
-        allow(host_service).to receive(:all_hosts).and_return([host_info('instance-1', host_role::WRITER)])
+      it 'fails immediately, without discovering the topology' do
+        expect(host_service).not_to receive(:force_refresh_host_list?)
 
         expect { plugin.send(:failover) }
-          .to raise_error(errors::FailoverFailedError, /Unable to resolve the DB instance host 'instance-1'/)
+          .to raise_error(errors::FailoverFailedError) { |error|
+            expect(error.message).to start_with('Failover is not possible. ')
+            expect(error.message).to include('global_cluster_instance_host_patterns does not apply')
+            expect(error.message).to include("set wrapper_dialect to 'global-aurora-pg'")
+          }
       end
     end
   end
