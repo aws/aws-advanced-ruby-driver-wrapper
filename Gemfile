@@ -28,7 +28,7 @@ gem 'trilogy', '>= 2.13.2'
 group :development do
   gem 'bundler'
   gem 'rdoc'
-  gem 'rubocop', '~> 1.92'
+  gem 'rubocop', '~> 1.93'
   gem 'rubocop-performance', '~> 1.27'
   gem 'yard', '>= 0.9.44'
 end
