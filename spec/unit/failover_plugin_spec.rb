@@ -79,8 +79,11 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::FailoverPlugin do
            refresh_host_list: nil,
            force_refresh_host_list?: true,
            set_availability: nil,
-           select_host: reader_host)
+           select_host: reader_host,
+           host_list_provider: host_list_provider)
   end
+
+  let(:host_list_provider) { nil }
 
   let(:connection_service) do
     double('connection_service',
@@ -336,6 +339,197 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::FailoverPlugin do
         expect(host_service).to receive(:set_availability).with(non_cluster_host, host_availability::UNAVAILABLE)
         result = plugin.connect(non_cluster_host, props, false, failing_callable)
         expect(result).to eq(new_connection)
+      end
+    end
+  end
+
+  describe 'missing cluster_instance_host_pattern' do
+    let(:non_rds_host) { AwsAdvancedRubyDriverWrapper::Host::HostInfo.new(host: '10.0.0.12', port: '5432') }
+    let(:pipeline_callable) { -> { connection } }
+    let(:pattern_missing) { true }
+    let(:host_list_provider) { double('rds_host_list_provider', instance_host_pattern_missing?: pattern_missing) }
+    let(:log_output) { StringIO.new }
+    let(:original_logger) { AwsAdvancedRubyDriverWrapper.logger }
+
+    before do
+      allow(connection_service).to receive(:initial_host_info).and_return(non_rds_host)
+      described_class::MISSING_PATTERN_WARNED_HOSTS.clear
+      original_logger
+      # A logger at the default level, so the test also shows the warning is visible without debug logging.
+      AwsAdvancedRubyDriverWrapper.logger = Logger.new(log_output, level: Logger::INFO)
+    end
+
+    after do
+      AwsAdvancedRubyDriverWrapper.logger = original_logger
+      described_class::MISSING_PATTERN_WARNED_HOSTS.clear
+    end
+
+    context 'when failover is listed explicitly in wrapper_plugins' do
+      before { props[:wrapper_plugins] = 'failover,initial_connection' }
+
+      it 'returns the connection and logs a warning naming the host and both fixes' do
+        expect(plugin.connect(non_rds_host, props, true, pipeline_callable)).to eq(connection)
+        expect(log_output.string).to include('WARN')
+        expect(log_output.string).to include("'10.0.0.12' is not a recognized RDS endpoint")
+        expect(log_output.string).to include('Failover will fail with FailoverFailedError')
+        expect(log_output.string).to include('Set cluster_instance_host_pattern')
+        expect(log_output.string).to include('?.XXX.us-east-1.rds.amazonaws.com')
+        expect(log_output.string).to include('remove failover from wrapper_plugins')
+      end
+
+      it 'keeps the initial connection open' do
+        expect(driver_dialect).not_to receive(:close_connection)
+        plugin.connect(non_rds_host, props, true, pipeline_callable)
+      end
+
+      it 'does not check connections other than the initial one' do
+        expect(plugin.connect(non_rds_host, props, false, pipeline_callable)).to eq(connection)
+        expect(log_output.string).to be_empty
+      end
+
+      context 'when the dialect is not a cluster dialect' do
+        # Single RDS instances and community databases use a host list provider without instance templates.
+        let(:host_list_provider) { double('connection_string_host_list_provider') }
+
+        it 'returns the connection without logging a warning' do
+          expect(plugin.connect(non_rds_host, props, true, pipeline_callable)).to eq(connection)
+          expect(log_output.string).to be_empty
+        end
+      end
+
+      context 'when the host is a recognized RDS endpoint or cluster_instance_host_pattern is set' do
+        let(:pattern_missing) { false }
+
+        it 'returns the connection without logging a warning' do
+          expect(plugin.connect(non_rds_host, props, true, pipeline_callable)).to eq(connection)
+          expect(log_output.string).to be_empty
+        end
+      end
+    end
+
+    context 'when failover comes from the default plugin list' do
+      it 'returns the connection and logs a warning naming the host and both fixes' do
+        expect(plugin.connect(non_rds_host, props, true, pipeline_callable)).to eq(connection)
+        expect(log_output.string).to include('WARN')
+        expect(log_output.string).to include("'10.0.0.12' is not a recognized RDS endpoint")
+        expect(log_output.string).to include('Set cluster_instance_host_pattern')
+        expect(log_output.string).to include('set wrapper_plugins to a list without failover')
+      end
+
+      it 'logs the warning again after the caches are cleared' do
+        plugin.connect(non_rds_host, props, true, pipeline_callable)
+        AwsAdvancedRubyDriverWrapper.clear_caches
+        described_class.new(service_container, props).connect(non_rds_host, props, true, pipeline_callable)
+
+        expect(log_output.string.scan('is not a recognized RDS endpoint').size).to eq(2)
+      end
+
+      it 'logs the warning once per host' do
+        plugin.connect(non_rds_host, props, true, pipeline_callable)
+        described_class.new(service_container, props).connect(non_rds_host, props, true, pipeline_callable)
+
+        expect(log_output.string.scan('is not a recognized RDS endpoint').size).to eq(1)
+      end
+
+      context 'when the host is a recognized RDS endpoint or cluster_instance_host_pattern is set' do
+        let(:pattern_missing) { false }
+
+        it 'does not log a warning' do
+          plugin.connect(non_rds_host, props, true, pipeline_callable)
+          expect(log_output.string).to be_empty
+        end
+      end
+    end
+
+    describe 'during failover' do
+      before do
+        plugin.connect(non_rds_host, props, true, pipeline_callable)
+        allow(host_service).to receive(:force_refresh_host_list?).and_return(true)
+      end
+
+      it 'fails writer failover immediately, without discovering the topology or connecting' do
+        expect(host_service).not_to receive(:force_refresh_host_list?)
+        expect(retry_util).not_to receive(:connect_to_writer)
+
+        expect { plugin.send(:failover) }
+          .to raise_error(AwsAdvancedRubyDriverWrapper::Errors::FailoverFailedError) { |error|
+            expect(error.message).to start_with('Failover is not possible. ')
+            expect(error.message).to include("'10.0.0.12' is not a recognized RDS endpoint and cluster_instance_host_pattern is not set")
+            expect(error.message).to include('Set cluster_instance_host_pattern')
+            expect(error.message).to include('set wrapper_plugins to a list without failover')
+          }
+      end
+
+      it 'fails reader failover immediately' do
+        plugin.instance_variable_set(:@failover_mode, failover_mode::READER_OR_WRITER)
+        expect(host_service).not_to receive(:force_refresh_host_list?)
+        expect(plugin_manager).not_to receive(:connect)
+
+        expect { plugin.send(:failover) }
+          .to raise_error(AwsAdvancedRubyDriverWrapper::Errors::FailoverFailedError, /cluster_instance_host_pattern is not set/)
+      end
+
+      it 'counts the attempt as a failed failover' do
+        counters = described_class::FailoverCounters.new(
+          triggered: double('triggered', inc: nil), succeeded: double('succeeded', inc: nil), failed: double('failed', inc: nil)
+        )
+        plugin.instance_variable_set(:@writer_failover_counters, counters)
+        expect(counters.failed).to receive(:inc)
+
+        expect { plugin.send(:failover) }.to raise_error(AwsAdvancedRubyDriverWrapper::Errors::FailoverFailedError)
+      end
+
+      context 'when a network error interrupts a call' do
+        let(:network_error) { StandardError.new('connection reset') }
+
+        before do
+          allow(dialect_service).to receive(:network_error?).with(network_error).and_return(true)
+          allow(session_state_service).to receive(:in_transaction?).and_return(true)
+        end
+
+        it 'rolls back the open transaction and raises FailoverFailedError caused by the original error' do
+          expect(driver_dialect).to receive(:execute).with(connection, 'ROLLBACK')
+          expect(host_service).not_to receive(:force_refresh_host_list?)
+
+          expect { plugin.execute('connection.exec', -> { raise network_error }) }
+            .to raise_error(AwsAdvancedRubyDriverWrapper::Errors::FailoverFailedError) { |error|
+              expect(error.message).to include('cluster_instance_host_pattern is not set')
+              expect(error.cause).to eq(network_error)
+            }
+        end
+
+        it 're-raises the original error when the connection was closed explicitly' do
+          plugin.execute(AwsAdvancedRubyDriverWrapper::RubyMethod::CONNECTION_CLOSE.name, -> {})
+
+          expect { plugin.execute('connection.exec', -> { raise network_error }) }.to raise_error(network_error)
+        end
+      end
+
+      it 'raises FailoverFailedError when a call finds the connection closed' do
+        allow(driver_dialect).to receive(:closed?).and_return(true)
+
+        expect { plugin.execute('connection.exec', -> { :result }) }
+          .to raise_error(AwsAdvancedRubyDriverWrapper::Errors::FailoverFailedError, /cluster_instance_host_pattern is not set/)
+      end
+
+      it 'raises FailoverFailedError when a connect is failed over with enable_connect_failover' do
+        props[:enable_connect_failover] = true
+        network_error = StandardError.new('connection refused')
+        allow(dialect_service).to receive(:network_error?).with(network_error).and_return(true)
+
+        expect { plugin.connect(non_rds_host, props, false, -> { raise network_error }) }
+          .to raise_error(AwsAdvancedRubyDriverWrapper::Errors::FailoverFailedError, /cluster_instance_host_pattern is not set/)
+      end
+
+      context 'when the instance host pattern is not missing' do
+        let(:pattern_missing) { false }
+
+        it 'fails over as usual' do
+          writer_result = AwsAdvancedRubyDriverWrapper::Utils::RetryUtil::Result.new(new_connection, writer_host)
+          allow(retry_util).to receive(:connect_to_writer).and_return(writer_result)
+
+          expect { plugin.send(:failover) }.to raise_error(AwsAdvancedRubyDriverWrapper::Errors::FailoverSuccessError)
+        end
       end
     end
   end

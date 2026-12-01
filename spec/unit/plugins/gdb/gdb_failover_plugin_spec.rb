@@ -74,8 +74,11 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::Gdb::GdbFailoverPlugin do
            hosts: topology,
            refresh_host_list: nil,
            force_refresh_host_list?: true,
-           set_availability: nil)
+           set_availability: nil,
+           host_list_provider: host_list_provider)
   end
+
+  let(:host_list_provider) { nil }
 
   let(:initial_host) { home_writer }
 
@@ -115,6 +118,79 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::Gdb::GdbFailoverPlugin do
   # Runs the (private) mode initialization that normally happens on the first connect.
   def init
     plugin.send(:init_failover_mode)
+  end
+
+  describe 'missing instance host pattern' do
+    let(:initial_host) { host_info('10.0.0.12', host_role::WRITER) }
+    let(:pattern_missing) { true }
+    let(:host_list_provider) { double('host_list_provider', instance_host_pattern_missing?: pattern_missing) }
+    let(:log_output) { StringIO.new }
+    let(:original_logger) { AwsAdvancedRubyDriverWrapper.logger }
+
+    before do
+      props[:wrapper_plugins] = 'gdb_failover'
+      props[:failover_home_region] = 'us-east-1'
+      allow(driver_dialect).to receive(:database_engine).and_return(:postgresql)
+      described_class::MISSING_PATTERN_WARNED_HOSTS.clear
+      original_logger
+      AwsAdvancedRubyDriverWrapper.logger = Logger.new(log_output, level: Logger::INFO)
+    end
+
+    after do
+      AwsAdvancedRubyDriverWrapper.logger = original_logger
+      described_class::MISSING_PATTERN_WARNED_HOSTS.clear
+    end
+
+    context 'when the database was identified as a regional cluster' do
+      it 'returns the connection and warns that global_cluster_instance_host_patterns does not apply, and how to fix it' do
+        expect(plugin.connect(initial_host, props, true, -> { connection })).to eq(connection)
+
+        message = log_output.string
+        expect(message).to include('WARN')
+        expect(message).to include("'10.0.0.12' is not a recognized RDS endpoint and cluster_instance_host_pattern is not set")
+        expect(message).to include('regional cluster rather than an Aurora Global Database')
+        expect(message).to include('global_cluster_instance_host_patterns does not apply')
+        expect(message).to include('Failover will fail with FailoverFailedError')
+        expect(message).to include("set wrapper_dialect to 'global-aurora-pg'")
+        expect(message).to include('only detected when it spans more than one region')
+        expect(message).to include('and set global_cluster_instance_host_patterns.')
+        expect(message).to include('use the failover plugin instead, and set cluster_instance_host_pattern')
+      end
+    end
+
+    context 'when the driver is a MySQL driver' do
+      before { allow(driver_dialect).to receive(:database_engine).and_return(:mysql) }
+
+      it 'names the MySQL Global Database dialect' do
+        plugin.connect(initial_host, props, true, -> { connection })
+        expect(log_output.string).to include("set wrapper_dialect to 'global-aurora-mysql'")
+      end
+    end
+
+    context 'when the database was identified as a Global Database' do
+      # GlobalAuroraHostListProvider builds instance hosts from global_cluster_instance_host_patterns.
+      let(:pattern_missing) { false }
+
+      it 'returns the connection without logging a warning' do
+        expect(plugin.connect(initial_host, props, true, -> { connection })).to eq(connection)
+        expect(log_output.string).to be_empty
+      end
+    end
+
+    context 'during failover' do
+      before { plugin.connect(initial_host, props, true, -> { connection }) }
+
+      it 'fails immediately, without discovering the topology' do
+        expect(host_service).not_to receive(:force_refresh_host_list?)
+
+        expect { plugin.send(:failover) }
+          .to raise_error(errors::FailoverFailedError) { |error|
+            expect(error.message).to start_with('Failover is not possible. ')
+            expect(error.message).to include('global_cluster_instance_host_patterns does not apply')
+            expect(error.message).to include("set wrapper_dialect to 'global-aurora-pg'")
+          }
+      end
+    end
   end
 
   describe 'mode initialization' do
