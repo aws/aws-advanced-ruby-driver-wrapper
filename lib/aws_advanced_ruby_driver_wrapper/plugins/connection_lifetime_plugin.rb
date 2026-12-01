@@ -36,12 +36,18 @@ module AwsAdvancedRubyDriverWrapper
         'close' => :close
       }.freeze
 
-      # Calls that release the connection or what was read through it. Failing these would leave the
-      # application unable to clean up a connection that is being retired.
+      # Calls that release the connection or something held on it: a statement, a result, pending
+      # results, a large object descriptor, or a prepared statement or portal on the server. Some reach
+      # the database, but they are never refused, so an expired connection can always be disposed of.
       RELEASE_METHODS = Set[
         RubyMethod::CONNECTION_CLOSE.name,
         RubyMethod::STATEMENT_CLOSE.name,
-        RubyMethod::RESULT_FREE.name
+        RubyMethod::RESULT_FREE.name,
+        RubyMethod::CONNECTION_ABANDON_RESULTS.name,
+        RubyMethod::CONNECTION_DISCARD_RESULTS.name,
+        RubyMethod::CONNECTION_LO_CLOSE.name,
+        RubyMethod::CONNECTION_CLOSE_PREPARED.name,
+        RubyMethod::CONNECTION_CLOSE_PORTAL.name
       ].freeze
 
       # Calls that reopen the physical connection in place. Active Record's PostgreSQL adapter
@@ -115,7 +121,7 @@ module AwsAdvancedRubyDriverWrapper
 
       def execute(method_name, pipeline_callable, *, **, &)
         return reopen(pipeline_callable) if @reopen_methods.include?(method_name)
-        raise Errors::ConnectionLifetimeError if @terminal
+        raise Errors::ConnectionLifetimeExpiredError if @terminal
         return pipeline_callable.call unless current_connection_expired?
 
         if in_transaction?
@@ -180,9 +186,14 @@ module AwsAdvancedRubyDriverWrapper
         @terminal = true
         conn = connection_service.current_connection
         logger.debug { 'The connection has reached its maximum lifetime. Closing it.' }
-        driver_dialect.close_connection(conn)
         @creation_times.delete(conn)
-        raise Errors::ConnectionLifetimeError
+        begin
+          driver_dialect.close_connection(conn)
+        rescue StandardError
+          # Raised from the rescue clause, so the close error becomes the cause.
+          raise Errors::ConnectionLifetimeExpiredError
+        end
+        raise Errors::ConnectionLifetimeExpiredError
       end
 
       # Opens a connection to the original host and makes it the current one. The call that found the
@@ -231,11 +242,15 @@ module AwsAdvancedRubyDriverWrapper
         end
       end
 
+      # Only called while handling a failed reconnect, so an error from the close is logged rather
+      # than raised: it would otherwise replace the reconnect error the application is told about.
       def close_and_forget(conn)
         return if conn.nil?
 
         @creation_times.delete(conn)
         driver_dialect.close_connection(conn)
+      rescue StandardError => e
+        logger.debug { "Unable to close a connection after the reconnect failed: #{e.message}" }
       end
 
       # Drops the creation times of connections that have been closed, which is every connection the

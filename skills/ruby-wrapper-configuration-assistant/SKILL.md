@@ -1041,13 +1041,20 @@ Limits how long the wrapper uses one database connection. Once a connection has 
 - The lifetime starts when the connection is opened, including connections that failover opens. A connection that becomes current without being opened through the plugin chain starts when this plugin first sees it.
 - A connection is expired when its age is **equal to or greater than** `connection_lifetime_sec`.
 - **Inside a transaction, nothing happens:** the call runs on the expired connection, and the action is taken on the first call after the transaction ends. The lifetime is not restarted by the wait.
-- Calls that only release resources (`close`, closing a statement, freeing a result) are never refused. Neither is `pg`'s `reset` (and `reset_start` / `reset_poll`), which reopens the connection in place: a connection that is open again afterwards starts a new lifetime, even after `close`. Monitoring connections opened by the wrapper itself are not affected.
+- Calls that release the connection or something held on it never trigger the action, even when they reach the database, so an expired connection can always be disposed of:
+  - `close`
+  - closing a statement
+  - `mysql2`: freeing a result, `abandon_results!`
+  - `trilogy`: `abandon_results!`
+  - `pg`: `lo_close`, `close_prepared`, `close_portal`, `discard_results`
+- `pg`'s `reset` (and `reset_start` / `reset_poll`) is never refused either, because it reopens the connection in place. A connection that is open again afterwards starts a new lifetime, and after `close` the reset also clears the closed state, so the object serves calls again instead of raising `ConnectionLifetimeExpiredError`. Active Record's PostgreSQL adapter relies on this to recover the connection.
+- Monitoring connections opened by the wrapper itself are not affected.
 
 **Parameters:**
 
 | Name | Type | Default | Description |
 |---|---|---|---|
-| `connection_lifetime_sec` | Float | none | **Required.** Maximum age of a connection in seconds. Must be a positive number. At connection setup, a non-numeric value raises `TypeError` (`connection_lifetime_sec: expected Float, got String`), zero or a negative number raises `ArgumentError` (`connection_lifetime_sec must be a positive number, got: 0`), and a missing value raises `AwsError` (`connection_lifetime_sec is required and must be a positive number of seconds. Received: nil`). |
+| `connection_lifetime_sec` | Float | none | **Required.** Maximum age of a connection in seconds, not milliseconds, like every other `_sec` property. Must be a positive number. At connection setup, a non-numeric value raises `TypeError` (`connection_lifetime_sec: expected Float, got String`), zero or a negative number raises `ArgumentError` (`connection_lifetime_sec must be a positive number, got: 0`), and a missing value raises `AwsError` (`connection_lifetime_sec is required and must be a positive number of seconds. Received: nil`). |
 | `connection_lifetime_action` | String | `reconnect` | `reconnect` or `close`, case-insensitive. Anything else raises `AwsError` (`connection_lifetime_action must be one of reconnect, close. Received: ...`). |
 
 **Actions and errors** (all under `AwsAdvancedRubyDriverWrapper::Errors`):
@@ -1056,11 +1063,11 @@ Limits how long the wrapper uses one database connection. Once a connection has 
 |---|---|:---:|---|
 | `reconnect` succeeded | `ConnectionLifetimeSuccessError` | Yes | The wrapper opened a new connection to the **host in the original configuration** (not the instance the old connection ended up on, so the endpoint's DNS or `initial_connection` picks the instance again), made it current on the same object, and closed the old one. The call that found the connection expired **was not run**. Re-apply session state and retry it. |
 | `reconnect` failed | `ConnectionLifetimeFailedError` (`cause` is the connect error) | Usually | The old connection is still current and still expired, so the next call tries again. If the new connection was made current but its setup then failed (for example `connection_init_func` raised), both connections are closed and the object behaves as after `close`. |
-| `close` | `ConnectionLifetimeError` | No | The connection was closed, and every later call that reaches the database raises the same error. Discard the object and open a new connection. |
+| `close` | `ConnectionLifetimeExpiredError` (`cause` is the close error, if closing raised one) | No | The connection was closed, and every later call that reaches the database raises the same error until a `pg` `reset` reopens it. Discard the object and open a new connection. |
 
-All three errors are direct subclasses of `AwsError`, and none is a subclass of another, so rescue each one you handle: `rescue ConnectionLifetimeError` does not catch `ConnectionLifetimeFailedError`. `ConnectionLifetimeSuccessError` is not a `FailoverSuccessError`, so a handler that retries only `FailoverSuccessError` does not retry it.
+All three errors are subclasses of `ConnectionLifetimeError`, which is a subclass of `AwsError`, so `rescue ConnectionLifetimeError` catches every outcome. Rescue the subclass when the handling differs: only `ConnectionLifetimeSuccessError` leaves a usable connection. None of them is a failover error: `ConnectionLifetimeSuccessError` is not a `FailoverSuccessError`, so a handler that retries only `FailoverSuccessError` does not retry it.
 
-**Under Active Record** (`aws_postgresql` / `aws_mysql2` / `aws_trilogy`): `ConnectionLifetimeSuccessError` is handled like `FailoverSuccessError` (prepared statement cache cleared, `configure_connection` re-run, error re-raised unchanged). `ConnectionLifetimeError` and `ConnectionLifetimeFailedError` are translated to `ActiveRecord::ConnectionFailed` and the connection is marked broken, so Active Record reconnects it on next use. With `close`, that means a new connection in its place: `aws_mysql2` and `aws_trilogy` open a new one, and `aws_postgresql` resets the closed one, which raises `PG::ConnectionBad` and makes Active Record open a new one, or, with `failover` enabled, fails over to a new connection and raises `FailoverSuccessError` once.
+**Under Active Record** (`aws_postgresql` / `aws_mysql2` / `aws_trilogy`): `ConnectionLifetimeSuccessError` is handled like `FailoverSuccessError` (prepared statement cache cleared, `configure_connection` re-run, error re-raised unchanged). `ConnectionLifetimeExpiredError` and `ConnectionLifetimeFailedError` are translated to `ActiveRecord::ConnectionFailed` and the connection is marked broken, so Active Record reconnects it on next use. With `close`, that means a new connection in its place: `aws_mysql2` and `aws_trilogy` open a new one, and `aws_postgresql` resets the closed one, which raises `PG::ConnectionBad` and makes Active Record open a new one, or, with `failover` enabled, fails over to a new connection and raises `FailoverSuccessError` once.
 
 ```yaml
 # config/database.yml
@@ -1549,7 +1556,7 @@ All under `AwsAdvancedRubyDriverWrapper::Errors`, subclasses of `AwsError`:
 | `IamAuthError`                                                                  | IAM token generation/authentication failure.                                                                          |
 | `SecretsManagerAuthError`                                                       | Secrets Manager retrieval/authentication failure.                                                                     |
 | `SamlAuthError` 1.1.0+ | `federated_auth` / `okta` sign-in or STS failure (§5.9). |
-| `ConnectionLifetimeSuccessError` / `ConnectionLifetimeError` / `ConnectionLifetimeFailedError` [Unreleased] | `connection_lifetime` replaced the connection / closed it / could not replace it (§5.10). |
+| `ConnectionLifetimeError` [Unreleased] | Base class of the three `connection_lifetime` errors: `ConnectionLifetimeSuccessError` / `ConnectionLifetimeExpiredError` / `ConnectionLifetimeFailedError` mean it replaced the connection / closed it / could not replace it (§5.10). |
 | `BlueGreenTimeoutError` / `BlueGreenSwitchoverError`                            | Blue/Green switchover handling.                                                                                       |
 | `EncryptionError` / `MetadataError` / `KeyManagementError`                      | `kms_encryption` read verification failure / refused plaintext write or metadata problem / KMS key operation failure. |
 

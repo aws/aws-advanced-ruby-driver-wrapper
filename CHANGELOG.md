@@ -6,7 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 ## [Unreleased]
 
 ### :magic_wand: Added
-- Connection Lifetime Plugin, enabled with the `connection_lifetime` plugin code, which limits how long a connection is used. Once a connection has been open for `connection_lifetime_sec`, the next call that reaches the database either replaces it with a new connection to the configured host and raises `ConnectionLifetimeSuccessError` (`connection_lifetime_action: reconnect`, the default), or closes it and raises `ConnectionLifetimeError` (`close`). The call is not run in either case, and no action is taken inside a transaction.
+- Connection Lifetime Plugin, enabled with the `connection_lifetime` plugin code, which limits how long a connection is used. Once a connection has been open for `connection_lifetime_sec`, the next call that reaches the database either replaces it with a new connection to the configured host and raises `ConnectionLifetimeSuccessError` (`connection_lifetime_action: reconnect`, the default), or closes it and raises `ConnectionLifetimeExpiredError` (`close`). The call is not run in either case, and no action is taken inside a transaction. Every error the plugin raises is a `ConnectionLifetimeError`.
 
 ## [1.1.0] - 2026-11-05
 

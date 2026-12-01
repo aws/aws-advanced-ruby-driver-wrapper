@@ -560,6 +560,18 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Services::PluginManager do
       expect(manager.instance_variable_get(:@plugins).first).to be_a(AwsAdvancedRubyDriverWrapper::Plugins::ConnectionLifetimePlugin)
     end
 
+    it 'gives the connection_lifetime plugin a lower weight than every other plugin' do
+      weights = described_class.plugin_weights
+      lifetime_weight = weights.fetch(AwsAdvancedRubyDriverWrapper::Plugins::ConnectionLifetimePlugin)
+      # A plugin registered without a weight is placed after the plugin before it, so it has no fixed
+      # weight to compare.
+      relative = described_class.const_get(:WEIGHT_RELATIVE_TO_PRIOR_PLUGIN)
+      other_weights = weights.except(AwsAdvancedRubyDriverWrapper::Plugins::ConnectionLifetimePlugin).values - [relative]
+
+      expect(other_weights).not_to be_empty
+      expect(other_weights).to all(be > lifetime_weight)
+    end
+
     it 'loads the connection_lifetime plugin for the connection_lifetime code' do
       container = service_container_with_wrapper_props(wrapper_plugins: 'connection_lifetime', connection_lifetime_sec: 3600)
       manager = described_class.new(container)

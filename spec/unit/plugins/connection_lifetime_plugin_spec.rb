@@ -17,6 +17,8 @@
 require_relative '../../spec_helper'
 require 'aws_advanced_ruby_driver_wrapper/plugins/connection_lifetime_plugin'
 require 'aws_advanced_ruby_driver_wrapper/driver_dialects/pg_driver_dialect'
+require 'aws_advanced_ruby_driver_wrapper/driver_dialects/mysql2_driver_dialect'
+require 'aws_advanced_ruby_driver_wrapper/driver_dialects/trilogy_driver_dialect'
 require 'aws_advanced_ruby_driver_wrapper/host/host_info'
 require 'aws_advanced_ruby_driver_wrapper/errors'
 require 'aws_advanced_ruby_driver_wrapper/ruby_method'
@@ -127,10 +129,32 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::ConnectionLifetimePlugin d
     allow(driver_dialect).to receive(:reported_in_transaction).and_return(nil)
   end
 
+  describe 'errors' do
+    it 'derives every outcome from ConnectionLifetimeError, which is an AwsError and not a failover error' do
+      expect(errors::ConnectionLifetimeError.superclass).to equal(errors::AwsError)
+      [errors::ConnectionLifetimeExpiredError, errors::ConnectionLifetimeSuccessError,
+       errors::ConnectionLifetimeFailedError].each do |error_class|
+        expect(error_class.superclass).to equal(errors::ConnectionLifetimeError)
+        expect(error_class.ancestors).not_to include(errors::FailoverSuccessError, errors::FailoverFailedError)
+        expect(error_class.new.message).not_to match(/failover/i)
+      end
+    end
+  end
+
   describe 'configuration' do
     it 'accepts a positive number of seconds given as a number or a string' do
-      expect { build_plugin(connection_lifetime_sec: 0.5) }.not_to raise_error
-      expect { build_plugin(connection_lifetime_sec: '30') }.not_to raise_error
+      expect(build_plugin(connection_lifetime_sec: 0.5).instance_variable_get(:@lifetime_sec)).to eq(0.5)
+      expect(build_plugin(connection_lifetime_sec: '30').instance_variable_get(:@lifetime_sec)).to eq(30.0)
+    end
+
+    it 'expires a connection at the parsed lifetime, not before' do
+      plugin = build_plugin(connection_lifetime_sec: '30', connection_lifetime_action: 'close')
+      open_connection(plugin, first_connection)
+
+      advance(29.999)
+      expect(plugin.execute(query, -> { :ok })).to eq(:ok)
+      advance(0.001)
+      expect { plugin.execute(query, -> {}) }.to raise_error(errors::ConnectionLifetimeExpiredError)
     end
 
     [nil, 0, -1, '0', 'abc', '', true, Float::INFINITY].each do |value|
@@ -162,13 +186,26 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::ConnectionLifetimePlugin d
   end
 
   describe '#subscribed_methods' do
-    it 'subscribes to connect and the calls that reach the database, but not to the calls that release resources' do
-      methods = build_plugin.subscribed_methods
+    dialects = AwsAdvancedRubyDriverWrapper::DriverDialects
+    # The calls each driver makes to release the connection or something held on it. They are never
+    # refused, so an expired connection can always be disposed of.
+    release_methods_by_dialect = {
+      dialects::PgDriverDialect => %w[connection.close statement.close connection.lo_close connection.close_prepared
+                                      connection.close_portal connection.discard_results],
+      dialects::Mysql2DriverDialect => %w[connection.close statement.close result.free connection.abandon_results!],
+      dialects::TrilogyDriverDialect => %w[connection.close statement.close connection.abandon_results!]
+    }
 
-      expect(methods).to include('connect', query, ruby_method::CONNECTION_EXEC_PARAMS.name, ruby_method::STATEMENT_EXECUTE.name,
-                                 ruby_method::CONNECTION_RESET.name)
-      expect(methods).not_to include(ruby_method::CONNECTION_CLOSE.name, ruby_method::STATEMENT_CLOSE.name,
-                                     ruby_method::RESULT_FREE.name)
+    release_methods_by_dialect.each do |dialect_class, release_methods|
+      context "with the #{dialect_class.name.split('::').last}" do
+        let(:network_bound_methods) { dialect_class::NETWORK_BOUND_METHODS }
+        let(:driver_dialect) { double('DriverDialect', network_bound_methods:) }
+
+        it 'subscribes to connect and every call that reaches the database except the release calls' do
+          expect(network_bound_methods).to include(*release_methods)
+          expect(build_plugin.subscribed_methods).to eq(Set['connect'] | (network_bound_methods - Set.new(release_methods)))
+        end
+      end
     end
   end
 
@@ -188,8 +225,9 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::ConnectionLifetimePlugin d
       advance(10)
       called = false
 
-      expect { plugin.execute(query, -> { called = true }) }.to raise_error(errors::ConnectionLifetimeError) do |error|
-        expect(error).to be_an_instance_of(errors::ConnectionLifetimeError)
+      expect { plugin.execute(query, -> { called = true }) }.to raise_error(errors::ConnectionLifetimeExpiredError) do |error|
+        expect(error).to be_an_instance_of(errors::ConnectionLifetimeExpiredError)
+        expect(error.cause).to be_nil
         expect(error.connection_broken).to be true
         expect(error.needs_reconfiguration).to be false
       end
@@ -198,30 +236,42 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::ConnectionLifetimePlugin d
       expect(creation_times(plugin)).to be_empty
     end
 
+    it 'attaches an error raised while closing the connection as the cause' do
+      close_error = StandardError.new('close failed')
+      allow(driver_dialect).to receive(:close_connection).and_raise(close_error)
+      advance(10)
+
+      expect { plugin.execute(query, -> {}) }.to raise_error(errors::ConnectionLifetimeExpiredError) do |error|
+        expect(error.cause).to equal(close_error)
+      end
+      expect(creation_times(plugin)).to be_empty
+      expect { plugin.execute(query, -> {}) }.to raise_error(errors::ConnectionLifetimeExpiredError)
+    end
+
     it 'fails every later call without running it' do
       advance(10)
-      expect { plugin.execute(query, -> {}) }.to raise_error(errors::ConnectionLifetimeError)
+      expect { plugin.execute(query, -> {}) }.to raise_error(errors::ConnectionLifetimeExpiredError)
 
       called = false
       expect { plugin.execute(ruby_method::STATEMENT_EXECUTE.name, -> { called = true }) }
-        .to raise_error(errors::ConnectionLifetimeError)
+        .to raise_error(errors::ConnectionLifetimeExpiredError)
       expect(called).to be false
       expect(driver_dialect).to have_received(:close_connection).once
     end
 
     it 'fails later calls even when a new connection was made current' do
       advance(10)
-      expect { plugin.execute(query, -> {}) }.to raise_error(errors::ConnectionLifetimeError)
+      expect { plugin.execute(query, -> {}) }.to raise_error(errors::ConnectionLifetimeExpiredError)
       connection_service.update_current_connection(second_connection, original_host)
 
-      expect { plugin.execute(query, -> {}) }.to raise_error(errors::ConnectionLifetimeError)
+      expect { plugin.execute(query, -> {}) }.to raise_error(errors::ConnectionLifetimeExpiredError)
       expect(second_connection).not_to be_closed
     end
 
     # Active Record's PostgreSQL adapter recovers a broken connection by resetting it in place.
     it 'runs a reset on the closed connection and serves the reopened connection for a new lifetime' do
       advance(10)
-      expect { plugin.execute(query, -> {}) }.to raise_error(errors::ConnectionLifetimeError)
+      expect { plugin.execute(query, -> {}) }.to raise_error(errors::ConnectionLifetimeExpiredError)
 
       reset_ran = false
       plugin.execute(ruby_method::CONNECTION_RESET.name, lambda {
@@ -233,12 +283,12 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::ConnectionLifetimePlugin d
       advance(9.999)
       expect(plugin.execute(query, -> { :reopened })).to eq(:reopened)
       advance(0.001)
-      expect { plugin.execute(query, -> {}) }.to raise_error(errors::ConnectionLifetimeError)
+      expect { plugin.execute(query, -> {}) }.to raise_error(errors::ConnectionLifetimeExpiredError)
     end
 
     it 'serves the connection that failover swapped in while resetting the closed one' do
       advance(10)
-      expect { plugin.execute(query, -> {}) }.to raise_error(errors::ConnectionLifetimeError)
+      expect { plugin.execute(query, -> {}) }.to raise_error(errors::ConnectionLifetimeExpiredError)
 
       # The failover plugin finds the current connection closed, fails over, and raises.
       expect do
@@ -253,12 +303,12 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::ConnectionLifetimePlugin d
 
     it 'keeps failing calls when a reset leaves the connection closed' do
       advance(10)
-      expect { plugin.execute(query, -> {}) }.to raise_error(errors::ConnectionLifetimeError)
+      expect { plugin.execute(query, -> {}) }.to raise_error(errors::ConnectionLifetimeExpiredError)
 
       expect { plugin.execute(ruby_method::CONNECTION_RESET.name, -> { raise StandardError, 'connection is closed' }) }
         .to raise_error(StandardError, 'connection is closed')
       called = false
-      expect { plugin.execute(query, -> { called = true }) }.to raise_error(errors::ConnectionLifetimeError)
+      expect { plugin.execute(query, -> { called = true }) }.to raise_error(errors::ConnectionLifetimeExpiredError)
       expect(called).to be false
     end
   end
@@ -328,8 +378,9 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::ConnectionLifetimePlugin d
       called = false
 
       expect { plugin.execute(query, -> { called = true }) }.to raise_error(errors::ConnectionLifetimeSuccessError) do |error|
-        # The connection is usable, so a handler that discards connections on ConnectionLifetimeError must not see it.
-        expect(error).not_to be_a(errors::ConnectionLifetimeError)
+        # The connection is usable, so a handler that discards connections on ConnectionLifetimeExpiredError must not see it.
+        expect(error).to be_a(errors::ConnectionLifetimeError)
+        expect(error).not_to be_a(errors::ConnectionLifetimeExpiredError)
         expect(error.needs_reconfiguration).to be true
         expect(error.connection_broken).to be false
       end
@@ -378,7 +429,8 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::ConnectionLifetimePlugin d
         expect { plugin.execute(query, -> {}) }.to raise_error(errors::ConnectionLifetimeFailedError) do |error|
           expect(error.cause).to equal(connect_error)
           expect(error.connection_broken).to be true
-          expect(error).not_to be_a(errors::ConnectionLifetimeError)
+          expect(error).to be_a(errors::ConnectionLifetimeError)
+          expect(error).not_to be_a(errors::ConnectionLifetimeExpiredError)
         end
         expect(connection_service.current_connection).to equal(first_connection)
         expect(first_connection).not_to be_closed
@@ -445,8 +497,65 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::ConnectionLifetimePlugin d
 
       called = false
       expect { plugin.execute(query, -> { called = true }) }
-        .to raise_error(errors::ConnectionLifetimeError) { |error| expect(error).to be_an_instance_of(errors::ConnectionLifetimeError) }
+        .to raise_error(errors::ConnectionLifetimeExpiredError)
       expect(called).to be false
+    end
+
+    it 'keeps the connect error as the cause when closing the unattached replacement fails' do
+      open_connection(plugin, first_connection)
+      install_error = StandardError.new('install failed')
+      allow(plugin_manager).to receive(:connect).and_return(second_connection)
+      allow(connection_service).to receive(:update_current_connection).and_raise(install_error)
+      closed = []
+      allow(driver_dialect).to receive(:close_connection) do |conn|
+        closed << conn.name
+        raise StandardError, 'close failed'
+      end
+      advance(10)
+
+      expect { plugin.execute(query, -> {}) }.to raise_error(errors::ConnectionLifetimeFailedError) do |error|
+        expect(error.cause).to equal(install_error)
+      end
+      expect(closed).to eq(%w[second])
+      expect(connection_service.current_connection).to equal(first_connection)
+    end
+
+    it 'keeps the connect error as the cause when closing both connections after a partial installation fails' do
+      open_connection(plugin, first_connection)
+      init_error = StandardError.new('connection_init_func failed')
+      allow(plugin_manager).to receive(:connect) do |host_info, *|
+        connection_service.update_current_connection(second_connection, host_info)
+        raise init_error
+      end
+      closed = []
+      allow(driver_dialect).to receive(:close_connection) do |conn|
+        closed << conn.name
+        raise StandardError, 'close failed'
+      end
+      advance(10)
+
+      expect { plugin.execute(query, -> {}) }.to raise_error(errors::ConnectionLifetimeFailedError) do |error|
+        expect(error.cause).to equal(init_error)
+      end
+      # Both are closed even though the first close failed.
+      expect(closed).to eq(%w[second first])
+      expect { plugin.execute(query, -> {}) }.to raise_error(errors::ConnectionLifetimeExpiredError)
+    end
+
+    it 'treats a connect that returns the current connection as a reconnect and starts a new lifetime' do
+      open_connection(plugin, first_connection)
+      allow(plugin_manager).to receive(:connect).and_return(first_connection)
+      advance(10)
+
+      expect { plugin.execute(query, -> {}) }.to raise_error(errors::ConnectionLifetimeSuccessError)
+      expect(connection_service.current_connection).to equal(first_connection)
+      expect(first_connection).not_to be_closed
+      expect(driver_dialect).not_to have_received(:close_connection)
+
+      advance(9.999)
+      expect(plugin.execute(query, -> { :same })).to eq(:same)
+      advance(0.001)
+      expect { plugin.execute(query, -> {}) }.to raise_error(errors::ConnectionLifetimeSuccessError)
     end
 
     it 'raises ConnectionLifetimeFailedError when no initial connection was seen' do

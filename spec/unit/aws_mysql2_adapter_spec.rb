@@ -133,8 +133,9 @@ RSpec.describe ActiveRecord::ConnectionAdapters::AwsMysql2Adapter do
           allow(adapter).to receive(:clear_cache!) { |**kwargs| calls << [:clear_cache!, kwargs] }
           allow(adapter).to receive(:configure_connection) { calls << [:configure_connection] }
 
-          adapter.translate_exception(error_class.new, message: message, sql: sql, binds: binds)
+          exception = error_class.new
 
+          expect(adapter.translate_exception(exception, message: message, sql: sql, binds: binds)).to equal(exception)
           expect(calls).to eq([[:clear_cache!, { new_connection: true }], [:configure_connection]])
         end
       end
@@ -156,7 +157,7 @@ RSpec.describe ActiveRecord::ConnectionAdapters::AwsMysql2Adapter do
     end
 
     # The connection_lifetime plugin closed the connection, or could not replace it.
-    [AwsAdvancedRubyDriverWrapper::Errors::ConnectionLifetimeError,
+    [AwsAdvancedRubyDriverWrapper::Errors::ConnectionLifetimeExpiredError,
      AwsAdvancedRubyDriverWrapper::Errors::ConnectionLifetimeFailedError].each do |error_class|
       context "when exception is a #{error_class.name.split('::').last}" do
         it 'returns a connection error and sets connection_broken' do

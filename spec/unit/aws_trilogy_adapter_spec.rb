@@ -140,7 +140,7 @@ RSpec.describe ActiveRecord::ConnectionAdapters::AwsTrilogyAdapter do
     end
 
     # The connection_lifetime plugin closed the connection, or could not replace it.
-    [AwsAdvancedRubyDriverWrapper::Errors::ConnectionLifetimeError,
+    [AwsAdvancedRubyDriverWrapper::Errors::ConnectionLifetimeExpiredError,
      AwsAdvancedRubyDriverWrapper::Errors::ConnectionLifetimeFailedError].each do |error_class|
       it "turns a #{error_class.name.split('::').last} into a connection error and marks the connection broken" do
         adapter.instance_variable_set(:@pool, double('pool'))
