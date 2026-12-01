@@ -58,8 +58,8 @@ module AwsAdvancedRubyDriverWrapper
     attr_reader :config
   end
 
-  # Gracefully tears down all background resources. Invoked by the at_exit hook (and thus
-  # indirectly by the TERM/INT signal traps, which just exit). Safe to call more than once.
+  # Gracefully tears down all background resources. Invoked by the at_exit hook. Safe to call more
+  # than once.
   def self.shutdown(grace_period_sec: 10)
     Plugins::BlueGreen::BlueGreenPlugin.clean_up_providers
     release_resources(grace_period_sec: grace_period_sec)
@@ -115,11 +115,9 @@ module AwsAdvancedRubyDriverWrapper
   end
 end
 
-# Register signal traps and at_exit hook for graceful shutdown. The traps only exit — the real
-# teardown runs in the at_exit hook, since acquiring locks / joining threads inside a signal-trap
-# context is unsafe in Ruby and can deadlock.
-%w[TERM INT].each { |signal| trap(signal) { exit(0) } }
-
+# Tear down background resources when the process exits. at_exit hooks also run when the process is
+# ended by INT or TERM under Ruby's default handlers, so the gem deliberately installs no signal
+# handlers of its own: doing so would replace the application's handlers and change its exit status.
 at_exit { AwsAdvancedRubyDriverWrapper.shutdown }
 
 Process.singleton_class.prepend(AwsAdvancedRubyDriverWrapper::ForkHook)
