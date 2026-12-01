@@ -164,7 +164,7 @@ RSpec.describe ActiveRecord::ConnectionAdapters::AwsTrilogyAdapter do
     end
 
     # The connection_lifetime plugin closed the connection, or could not replace it.
-    [AwsAdvancedRubyDriverWrapper::Errors::ConnectionLifetimeError,
+    [AwsAdvancedRubyDriverWrapper::Errors::ConnectionLifetimeExpiredError,
      AwsAdvancedRubyDriverWrapper::Errors::ConnectionLifetimeFailedError].each do |error_class|
       it "turns a #{error_class.name.split('::').last} into a connection error and marks the connection broken" do
         adapter.instance_variable_set(:@pool, double('pool'))
@@ -176,6 +176,18 @@ RSpec.describe ActiveRecord::ConnectionAdapters::AwsTrilogyAdapter do
         expect(adapter.instance_variable_get(:@connection_broken)).to be true
         expect(adapter).not_to have_received(:configure_connection)
       end
+    end
+
+    it 'turns any wrapper error that marks the connection broken into a connection error' do
+      adapter.instance_variable_set(:@pool, double('pool'))
+      allow(adapter).to receive(:configure_connection)
+      exception = AwsAdvancedRubyDriverWrapper::Errors::AwsError.new('broken', connection_broken: true)
+
+      result = adapter.translate_exception(exception, message: message, sql: sql, binds: binds)
+
+      expect(result).to be_a(ActiveRecord::ConnectionFailed)
+      expect(adapter.instance_variable_get(:@connection_broken)).to be true
+      expect(adapter).not_to have_received(:configure_connection)
     end
 
     it 'returns any other wrapper error unchanged' do

@@ -31,6 +31,7 @@ RSpec.describe 'Public API loading' do
     Errors::FailoverSuccessError
     Errors::TransactionStateUnknownError
     Errors::ConnectionLifetimeError
+    Errors::ConnectionLifetimeExpiredError
     Errors::ConnectionLifetimeFailedError
     Errors::ConnectionLifetimeSuccessError
     Errors::IamAuthError
