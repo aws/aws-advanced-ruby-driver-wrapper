@@ -891,7 +891,7 @@ Fetches database credentials from a Secrets Manager secret (JSON) and connects w
 | `secret_rotation_retry_base_delay_sec` | Float | `0.5` | Initial delay for that loop; grows exponentially. Only used when the timeout is `> 0`. |
 | `aws_credentials_provider` | Object | SDK default chain | Custom credentials provider (§6.4). |
 
-Secrets are cached process-wide, keyed by `secret_id`, region, `secret_endpoint`, and credential identity. A secret is served fresh for `secret_expiration_sec`. After that, the next connection still uses the cached value while a background refresh replaces it. If no refresh succeeds, the entry is dropped for good 20 minutes after it was fetched, regardless of `secret_expiration_sec`. A fetch that doesn't finish within 60 seconds fails with `SecretsManagerAuthError` (`Timed out fetching secret after 60s`).
+Secrets are cached process-wide, keyed by `secret_id`, region, `secret_endpoint`, `secret_username_key`, `secret_password_key`, and credential identity, so configurations that read different users from one secret each get their own entry. A secret is served fresh for `secret_expiration_sec`. After that, the next connection still uses the cached value while a background refresh replaces it. If no refresh succeeds, the entry is dropped for good 20 minutes after it was fetched, regardless of `secret_expiration_sec`. A fetch that doesn't finish within 60 seconds fails with `SecretsManagerAuthError` (`Timed out fetching secret after 60s`).
 
 ### 5.7 `bg` - Blue/Green Deployment
 

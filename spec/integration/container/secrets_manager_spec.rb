@@ -300,10 +300,12 @@ RSpec.describe 'AwsSecretsManagerAuthentication', :integration,
   private
 
   # The plugin's cache key for the test secret, as read by a connection that uses the default AWS
-  # credentials and no custom Secrets Manager endpoint.
+  # credentials, no custom Secrets Manager endpoint, and the default username and password JSON keys.
   def cached_secret_key
     AwsAdvancedRubyDriverWrapper::Plugins::SecretsManagerPlugin.cache_key(
       @secret_id, region, nil,
+      AwsAdvancedRubyDriverWrapper::PropertyDefinition::SECRET_USERNAME_KEY.default_value,
+      AwsAdvancedRubyDriverWrapper::PropertyDefinition::SECRET_PASSWORD_KEY.default_value,
       AwsAdvancedRubyDriverWrapper::Utils::AwsCredentialsUtils.identity(Aws::CredentialProviderChain.new.resolve)
     )
   end
