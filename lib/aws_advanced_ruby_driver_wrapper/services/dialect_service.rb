@@ -67,9 +67,9 @@ module AwsAdvancedRubyDriverWrapper
         @dialect_cache = {}
         @can_update = false
         @driver_dialect = DriverDialects::DriverDialectManager.get_dialect(driver_name)
-        @error_handler = AwsAdvancedRubyDriverWrapper.config.custom_error_handler ||
-                         DriverDialects::DriverDialectManager.get_error_handler(driver_name)
+        @driver_error_handler = DriverDialects::DriverDialectManager.get_error_handler(driver_name)
         @db_dialect = init_dialect
+        @error_handler = resolve_error_handler
       end
 
       # @return [Boolean] whether the dialect is known for certain and will not be swapped. This
@@ -153,7 +153,10 @@ module AwsAdvancedRubyDriverWrapper
           end
         end
 
-        swap_host_list_provider if @dialect_code != original_dialect_code
+        if @dialect_code != original_dialect_code
+          @error_handler = resolve_error_handler
+          swap_host_list_provider
+        end
         @service_container.host_service.refresh_host_list
         @db_dialect
       end
@@ -202,6 +205,15 @@ module AwsAdvancedRubyDriverWrapper
       end
 
       private
+
+      # The custom handler if configured, the current database dialect's handler, else the driver's default handler.
+      def resolve_error_handler
+        custom = AwsAdvancedRubyDriverWrapper.config.custom_error_handler
+        return custom if custom
+        return @driver_error_handler unless @driver_dialect.database_engine == :postgresql && @db_dialect.respond_to?(:exception_handler)
+
+        @db_dialect.exception_handler(@driver_dialect)
+      end
 
       # Resolves the initial database dialect from the initial connection info.
       # Uses RdsUtils to classify the host (Aurora cluster, RDS instance, etc.)

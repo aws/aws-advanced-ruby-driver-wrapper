@@ -15,6 +15,7 @@
 #  limitations under the License.
 
 require_relative 'pg_dialect'
+require_relative '../errors/multi_az_cluster_pg_error_handler'
 require_relative 'utils/dialect_utils'
 
 module AwsAdvancedRubyDriverWrapper
@@ -42,6 +43,10 @@ module AwsAdvancedRubyDriverWrapper
       SQL
 
       WRITER_ID_QUERY_COLUMN_NAME = 'multi_az_db_cluster_source_dbi_resource_id'
+
+      def exception_handler(driver_dialect)
+        AwsAdvancedRubyDriverWrapper::Errors::MultiAzClusterPgErrorHandler.new(driver_dialect)
+      end
 
       def dialect?(connection)
         result = @driver_dialect.execute(connection, IS_RDS_CLUSTER_QUERY)
