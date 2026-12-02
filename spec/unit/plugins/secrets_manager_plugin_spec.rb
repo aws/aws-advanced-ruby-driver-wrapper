@@ -89,7 +89,7 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::SecretsManagerPlugin do
       plugin = build_plugin(props)
       plugin.connect(host_info, Concurrent::Map.new, true, -> {})
       expect(mock_storage_service).to have_received(:get).with(
-        described_class::SECRETS_MANAGER_CACHE_NAME, a_string_starting_with("#{arn}:#{expected_region}:")
+        described_class::SECRETS_MANAGER_CACHE_NAME, a_collection_starting_with(arn, expected_region)
       )
     end
 
@@ -293,14 +293,17 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::SecretsManagerPlugin do
   end
 
   # The cached secret and the in-flight fetch are keyed by everything the fetched value depends on:
-  # the secret, its region and endpoint, and the AWS credentials it is read with.
+  # the secret, its region and endpoint, the AWS credentials it is read with, and the JSON keys the
+  # username and password are picked with.
   describe 'cache key' do
-    def plugin_with(credentials: mock_credentials, endpoint: nil)
+    def plugin_with(credentials: mock_credentials, endpoint: nil, username_key: nil, password_key: nil)
       props = Concurrent::Map.new
       props[:secret_id] = 'my-secret'
       props[:secret_region] = 'us-west-2'
       props[:aws_credentials_provider] = credentials
       props[:secret_endpoint] = endpoint if endpoint
+      props[:secret_username_key] = username_key if username_key
+      props[:secret_password_key] = password_key if password_key
       build_plugin(props)
     end
 
@@ -314,10 +317,109 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::SecretsManagerPlugin do
       keys
     end
 
-    it 'formats as secret_id:region:endpoint:credentials identity' do
-      expect(described_class.cache_key('my-secret', 'us-west-2', 'http://localhost:4566', 'abc123'))
-        .to eq('my-secret:us-west-2:http://localhost:4566:abc123')
-      expect(described_class.cache_key('my-secret', 'us-west-2', nil, 'abc123')).to eq('my-secret:us-west-2::abc123')
+    it 'holds the secret id, region, endpoint, JSON keys, and credentials identity' do
+      expect(described_class.cache_key('my-secret', 'us-west-2', 'http://localhost:4566', 'user', 'pass', 'abc123'))
+        .to eq(['my-secret', 'us-west-2', 'http://localhost:4566', 'user', 'pass', 'abc123'])
+      expect(described_class.cache_key('my-secret', 'us-west-2', nil, 'user', 'pass', 'abc123'))
+        .to eq(['my-secret', 'us-west-2', nil, 'user', 'pass', 'abc123'])
+    end
+
+    it 'keeps keys apart when a value contains a colon' do
+      first = described_class.cache_key('my-secret', 'us-west-2', nil, 'a:b', 'c', 'abc123')
+      second = described_class.cache_key('my-secret', 'us-west-2', nil, 'a', 'b:c', 'abc123')
+
+      expect(first).not_to eq(second)
+    end
+
+    it 'is not changed by a later mutation of a value it was built from' do
+      username_key = +'app_username'
+      key = described_class.cache_key('my-secret', 'us-west-2', nil, username_key, 'app_password', 'abc123')
+
+      username_key << '_changed'
+
+      expect(key).to eq(['my-secret', 'us-west-2', nil, 'app_username', 'app_password', 'abc123'])
+      expect(key.compact).to all(be_frozen)
+    end
+
+    context 'when the secret holds more than one user' do
+      let(:secret_json) do
+        '{"username":"dbuser","password":"dbpass","app_username":"app","app_password":"app_pass",' \
+          '"migration_username":"migrator","migration_password":"m_pass"}'
+      end
+
+      it 'gives connections with different username JSON keys different keys' do
+        first = keys_read_by(plugin_with(username_key: 'app_username'))
+        second = keys_read_by(plugin_with(username_key: 'migration_username'))
+
+        expect(first.uniq).not_to eq(second.uniq)
+      end
+
+      it 'gives connections with different password JSON keys different keys' do
+        first = keys_read_by(plugin_with(password_key: 'app_password'))
+        second = keys_read_by(plugin_with(password_key: 'migration_password'))
+
+        expect(first.uniq).not_to eq(second.uniq)
+      end
+
+      it 'gives connections with the same non-default JSON keys the same key' do
+        first = keys_read_by(plugin_with(username_key: +'app_username', password_key: +'app_password'))
+        second = keys_read_by(plugin_with(username_key: +'app_username', password_key: +'app_password'))
+
+        expect(first.uniq).to eq(second.uniq)
+      end
+
+      # A connection that joined another's in-flight fetch would be handed the user picked with the
+      # other connection's JSON keys, so each set of keys starts its own fetch. Each fetch waits until
+      # both have started, so the two are always in flight together: a connection that joined the
+      # other's fetch instead would leave only one call, which waits out the timeout.
+      it 'does not share an in-flight fetch between connections with different JSON keys' do
+        call_count = Concurrent::AtomicFixnum.new(0)
+        both_started = Concurrent::CountDownLatch.new(2)
+        allow(mock_sm_client).to receive(:get_secret_value) do
+          call_count.increment
+          both_started.count_down
+          both_started.wait(1)
+          secret_response
+        end
+
+        plugins = [plugin_with(username_key: 'app_username', password_key: 'app_password'),
+                   plugin_with(username_key: 'migration_username', password_key: 'migration_password')]
+        results = Array.new(plugins.size)
+        threads = plugins.each_with_index.map do |plugin, i|
+          Thread.new do
+            props = Concurrent::Map.new
+            plugin.connect(host_info, props, true, -> {})
+            results[i] = props[:user]
+          end
+        end
+        threads.each(&:join)
+
+        expect(call_count.value).to eq(2)
+        expect(results).to eq(%w[app migrator])
+      end
+    end
+
+    # One secret holding two database users under different JSON keys: each connection must log in
+    # as the user its own keys pick, even though both read the same secret through a shared cache.
+    it 'gives each set of JSON keys its own user from a shared secret' do
+      real_storage = AwsAdvancedRubyDriverWrapper::Utils::Storage::StorageService.new(event_publisher: nil)
+      allow(mock_service_container).to receive(:storage_service).and_return(real_storage)
+      allow(mock_sm_client).to receive(:get_secret_value).and_return(
+        double('GetSecretValueResponse', secret_string: '{"app_username":"app","app_password":"app_pass",' \
+                                                        '"migration_username":"migrator","migration_password":"m_pass"}')
+      )
+      app = plugin_with(username_key: 'app_username', password_key: 'app_password')
+      migration = plugin_with(username_key: 'migration_username', password_key: 'migration_password')
+
+      app_props = Concurrent::Map.new
+      migration_props = Concurrent::Map.new
+      app.connect(host_info, app_props, true, -> {})
+      migration.connect(host_info, migration_props, true, -> {})
+
+      expect([app_props[:user], app_props[:password]]).to eq(%w[app app_pass])
+      expect([migration_props[:user], migration_props[:password]]).to eq(%w[migrator m_pass])
+    ensure
+      real_storage&.shutdown
     end
 
     it 'gives connections with different AWS credentials different keys' do
@@ -364,7 +466,7 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::SecretsManagerPlugin do
     it 'never puts the access key id itself in the key' do
       keys = keys_read_by(plugin_with(credentials: Aws::Credentials.new('AKIDVISIBLE', 'SECRET')))
 
-      expect(keys).to all(satisfy { |key| !key.include?('AKIDVISIBLE') })
+      expect(keys).to all(satisfy { |key| key.none? { |part| part.to_s.include?('AKIDVISIBLE') } })
     end
 
     it 'stores the fetched secret under the key it was read with' do
@@ -422,7 +524,7 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::SecretsManagerPlugin do
 
       identity = AwsAdvancedRubyDriverWrapper::Utils::AwsCredentialsUtils.identity(Aws::Credentials.new('AKID1', 'x'))
       expect(client_key_ids).to eq(['AKID1'])
-      expect(stored_keys).to eq(["my-secret:us-west-2::#{identity}"])
+      expect(stored_keys).to eq([['my-secret', 'us-west-2', nil, 'username', 'password', identity]])
     end
 
     it 'does not share an in-flight fetch between connections with different AWS credentials' do
