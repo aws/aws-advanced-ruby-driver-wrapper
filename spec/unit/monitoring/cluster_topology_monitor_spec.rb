@@ -316,6 +316,25 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Monitoring::ClusterTopologyMonitor 
     end
   end
 
+  describe 'instance monitor resilience' do
+    it 'keeps monitoring after a reader topology query raises, so a restarting instance is still found as the writer' do
+      roles = [AwsAdvancedRubyDriverWrapper::Host::HostRole::READER, AwsAdvancedRubyDriverWrapper::Host::HostRole::WRITER]
+      allow(db_dialect).to receive(:host_role) { roles.size > 1 ? roles.shift : roles.first }
+      # The instance drops the connection mid-query while it is promoted to writer.
+      calls = 0
+      allow(topology_utils).to receive(:query_topology) do
+        calls += 1
+        raise StandardError, 'SSL error: unexpected eof while reading' if calls == 1
+
+        [writer_host, reader_host]
+      end
+
+      monitor.send(:instance_monitor, reader_host)
+
+      expect(monitor.instance_variable_get(:@instance_monitors_writer_info)).to eq(reader_host)
+    end
+  end
+
   describe '#process_event' do
     it 'resets state when receiving MonitorResetEvent for this cluster' do
       monitor.instance_variable_get(:@monitoring_connection).set(mock_connection, close_old: false)

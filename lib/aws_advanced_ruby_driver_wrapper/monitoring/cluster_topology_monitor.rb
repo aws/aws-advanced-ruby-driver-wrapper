@@ -415,7 +415,7 @@ module AwsAdvancedRubyDriverWrapper
       end
 
       def reader_fetch_topology(conn, host_info, writer_changed)
-        hosts = query_topology(conn)
+        hosts = query_topology_or_nil(conn)
         return writer_changed if hosts.nil?
 
         @panic_mutex.synchronize do
@@ -499,6 +499,17 @@ module AwsAdvancedRubyDriverWrapper
         hosts
       rescue StandardError => e
         logger.debug("[#{@cluster_id}] Topology fetch failed: #{e.message}")
+        nil
+      end
+
+      # Instance monitors must outlive a failed query: the host being monitored is often the instance that is
+      # restarting (e.g. the promoted writer), and an error escaping the monitor loop would end its thread for good,
+      # since a monitor that is still registered is never respawned. On error the next iteration's role check fails
+      # too and reconnects.
+      def query_topology_or_nil(conn)
+        query_topology(conn)
+      rescue StandardError => e
+        logger.debug("[#{@cluster_id}] Instance monitor topology query failed: #{e.message}")
         nil
       end
 
