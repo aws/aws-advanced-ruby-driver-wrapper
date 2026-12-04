@@ -43,9 +43,31 @@ module AwsAdvancedRubyDriverWrapper
         uri = URI.parse(url)
         return if uri.is_a?(URI::HTTPS) && url.match?(HTTPS_URL_PATTERN)
 
-        raise Errors::SamlAuthError, "Invalid HTTPS URL: #{url}"
+        raise Errors::SamlAuthError, "Invalid HTTPS URL: #{url_for_message(url)}"
       rescue URI::InvalidURIError
-        raise Errors::SamlAuthError, "Invalid HTTPS URL: #{url}"
+        raise Errors::SamlAuthError, "Invalid HTTPS URL: #{url_for_message(url)}"
+      end
+
+      # The URL as it may appear in an error message: without its query string, fragment, path
+      # parameters (";jsessionid=...") or user info. IdP URLs and the redirects an IdP sends can
+      # carry one-time tokens, session ids or credentials in those parts, and an error message can
+      # end up in application logs and telemetry. The scheme, host and path are kept so the
+      # message still shows which endpoint was rejected. Path segments are kept on purpose: the IdP
+      # flows carry their tokens in the query, never in the path.
+      #
+      # It does not parse the URL, so it also works on the malformed URLs it is mostly used for.
+      # User info is removed first through the last "@" that is not preceded by an unescaped "?" or
+      # "#" (RFC 3986 forbids those in user info, so they terminate the authority). The scheme and
+      # the slashes after it are optional and "\" is accepted for "/", so protocol-relative
+      # ("//user:pass@host"), backslash, single-slash and scheme-less forms are covered too.
+      # Passwords containing ";" are still matched (RFC 3986 permits it in user info). An "@" that
+      # appears only inside the query string (e.g. "?login=user@example.com") is not matched, so it
+      # is removed by the second sub along with the rest of the query.
+      #
+      # @param url [String]
+      # @return [String]
+      def url_for_message(url)
+        url.to_s.sub(%r{\A((?:[^:/?#\\]*:)?[/\\]{1,2})?[^/\\?#]*@}, '\1').sub(/[?#;].*/m, '')
       end
 
       # A short, stable fingerprint of the AWS principal a SAML connection assumes,
@@ -125,8 +147,12 @@ module AwsAdvancedRubyDriverWrapper
         end
       end
 
+      # A malformed Location header would otherwise raise URI::InvalidURIError, whose message
+      # holds the whole location.
       def absolute_redirect(uri, location)
         URI.join(uri, location).to_s
+      rescue URI::InvalidURIError
+        raise Errors::SamlAuthError, "Invalid redirect URL: #{url_for_message(location)}", cause: nil
       end
     end
   end
