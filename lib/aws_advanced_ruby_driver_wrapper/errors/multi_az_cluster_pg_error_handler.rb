@@ -18,13 +18,9 @@ require_relative 'pg_error_handler'
 
 module AwsAdvancedRubyDriverWrapper
   module Errors
-    # Error handler for PostgreSQL Multi-AZ DB clusters. While the writer reboots, the server rejects logins
-    # with SQLSTATE 28000 (invalid authorization specification), which looks like bad credentials but is a
-    # temporary failure, so it is a network error here (triggering failover) rather than a login error.
-    # Also treats 53 (insufficient resources) and XX (internal error) as network errors.
     class MultiAzClusterPgErrorHandler < PgErrorHandler
       NETWORK_SQL_STATE_PREFIXES = (PgErrorHandler::NETWORK_SQL_STATE_PREFIXES + %w[28000 53 XX]).freeze
-      ACCESS_ERROR_SQL_STATES = (PgErrorHandler::ACCESS_ERROR_SQL_STATES - ['28000']).freeze
+      ACCESS_ERROR_SQL_STATES = Set['28P01'].freeze
 
       def network_error_by_sql_state?(sql_state)
         return false if sql_state.nil?

@@ -41,6 +41,11 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Errors::MultiAzClusterPgErrorHandle
       expect(handler.network_error_by_sql_state?(nil)).to be false
       expect(handler.network_error_by_sql_state?('25006')).to be false
     end
+
+    it 'treats 08004 (no password) as a network error — unlike the base handler' do
+      expect(handler.network_error_by_sql_state?('08004')).to be true
+      expect(handler.login_error_by_sql_state?('08004')).to be false
+    end
   end
 
   describe '#login_error_by_sql_state?' do
@@ -48,8 +53,9 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Errors::MultiAzClusterPgErrorHandle
       expect(handler.login_error_by_sql_state?('28000')).to be false
     end
 
-    it 'still treats invalid password (28P01) as a login error' do
+    it 'treats 28P01 (wrong password) as a login error and not a network error' do
       expect(handler.login_error_by_sql_state?('28P01')).to be true
+      expect(handler.network_error_by_sql_state?('28P01')).to be false
     end
   end
 end
