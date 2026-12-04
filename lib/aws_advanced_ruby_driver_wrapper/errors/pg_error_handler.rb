@@ -78,6 +78,8 @@ module AwsAdvancedRubyDriverWrapper
 
       def network_error_by_sql_state?(sql_state)
         return false if sql_state.nil?
+        # A SQLSTATE that is a login error is never a network error.
+        return false if login_error_by_sql_state?(sql_state)
 
         NETWORK_SQL_STATE_PREFIXES.any? { |prefix| sql_state.start_with?(prefix) }
       end
