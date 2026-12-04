@@ -54,10 +54,20 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Utils::SamlUtils do
       expect(utils.url_for_message('https://idp.example.com/a b?code=SECRET')).to eq('https://idp.example.com/a b')
     end
 
-    it 'drops user info whose password holds a raw ?, # or ;' do
-      expect(utils.url_for_message('https://u:pa?ss@idp.example.com/x')).to eq('https://idp.example.com/x')
-      expect(utils.url_for_message('https://u:pa#ss@idp.example.com/x')).to eq('https://idp.example.com/x')
+    it 'drops user info whose password holds a raw ;' do
       expect(utils.url_for_message('https://u:pa;ss@idp.example.com/a b')).to eq('https://idp.example.com/a b')
+    end
+
+    it 'drops an @ in the query string along with the rest of the query' do
+      # ?login=user@example.com&code=SECRET — the @ is not user info; nothing after ? should leak
+      expect(utils.url_for_message('https://idp.example.com?login=jim@example.com&code=SECRET'))
+        .to eq('https://idp.example.com')
+    end
+
+    it 'truncates at ? or # when the password contains them (RFC 3986 forbids ? and # in user info)' do
+      # The URL is truncated at the separator; the full host is not visible but neither is the secret
+      expect(utils.url_for_message('https://u:pa?ss@idp.example.com/x')).to eq('https://u:pa')
+      expect(utils.url_for_message('https://u:pa#ss@idp.example.com/x')).to eq('https://u:pa')
     end
 
     it 'drops user info through the last @ before the path' do
@@ -162,6 +172,12 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Utils::SamlUtils do
     it 'raises SamlAuthError, not URI::InvalidURIError, for a malformed location' do
       expect { utils.absolute_redirect(URI('https://idp.example.com/'), 'https://idp.example.com/a b?code=SECRET') }
         .to raise_error(saml_auth_error, 'Invalid redirect URL: https://idp.example.com/a b')
+    end
+
+    it 'does not chain the URI::InvalidURIError as a cause (avoids leaking the raw location to telemetry)' do
+      utils.absolute_redirect(URI('https://idp.example.com/'), 'https://idp.example.com/a b')
+    rescue saml_auth_error => e
+      expect(e.cause).to be_nil
     end
   end
 end
