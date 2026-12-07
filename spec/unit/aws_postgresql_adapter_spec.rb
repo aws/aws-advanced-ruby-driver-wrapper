@@ -378,6 +378,24 @@ RSpec.describe ActiveRecord::ConnectionAdapters::AwsPostgreSQLAdapter do
         expect(calls).to be_empty
       end
 
+      it 'forgets prepared statements, reconfigures, and is true when the lifetime plugin replaced the connection' do
+        probe_raises(errors::ConnectionLifetimeSuccessError.new)
+
+        expect(adapter.active?).to be true
+        expect(calls).to eq([[:clear_cache!, { new_connection: true }], [:configure_connection]])
+      end
+
+      [AwsAdvancedRubyDriverWrapper::Errors::ConnectionLifetimeExpiredError,
+       AwsAdvancedRubyDriverWrapper::Errors::ConnectionLifetimeFailedError].each do |error_class|
+        it "marks the connection broken and reports it unusable on a #{error_class.name.split('::').last}" do
+          probe_raises(error_class.new)
+
+          expect(adapter.active?).to be false
+          expect(adapter.instance_variable_get(:@connection_broken)).to be true
+          expect(calls).to be_empty
+        end
+      end
+
       it 'does not swallow any other wrapper error, and does not reconfigure' do
         error = errors::AwsError.new('boom')
         probe_raises(error)
@@ -416,6 +434,23 @@ RSpec.describe ActiveRecord::ConnectionAdapters::AwsPostgreSQLAdapter do
       end
     end
 
+    describe 'a statement on a connection the lifetime plugin closed' do
+      it 'raises the translated error and leaves the connection unverified, so it is replaced before reuse' do
+        adapter.instance_variable_set(:@verified, true)
+        allow(adapter).to receive_messages(reconnect_can_restore_state?: true, connection_retries: 0, retry_deadline: nil)
+        # ActiveRecord asks a closed PG::Connection for its transaction status while handling the error.
+        allow(raw_connection).to receive(:transaction_status).and_raise(PG::ConnectionBad.new('connection is closed'))
+
+        expect do
+          adapter.send(:with_raw_connection, allow_retry: false, materialize_transactions: false) do
+            raise errors::ConnectionLifetimeExpiredError
+          end
+        end.to raise_error(ActiveRecord::ConnectionFailed)
+        expect(adapter.instance_variable_get(:@verified)).to be false
+        expect(adapter.active?).to be false
+      end
+    end
+
     describe '#reset!' do
       # Raises on the first DISCARD ALL, as the wrapper does when it fails over, and succeeds on the second.
       def discard_all_fails_once_with(error)
@@ -436,7 +471,8 @@ RSpec.describe ActiveRecord::ConnectionAdapters::AwsPostgreSQLAdapter do
       end
 
       [AwsAdvancedRubyDriverWrapper::Errors::FailoverSuccessError,
-       AwsAdvancedRubyDriverWrapper::Errors::TransactionStateUnknownError].each do |error_class|
+       AwsAdvancedRubyDriverWrapper::Errors::TransactionStateUnknownError,
+       AwsAdvancedRubyDriverWrapper::Errors::ConnectionLifetimeSuccessError].each do |error_class|
         it "finishes the reset on the new connection instead of raising a #{error_class.name.split('::').last}" do
           discard_all_fails_once_with(error_class.new)
 
@@ -452,6 +488,17 @@ RSpec.describe ActiveRecord::ConnectionAdapters::AwsPostgreSQLAdapter do
         expect { adapter.reset! }.to raise_error(ActiveRecord::ConnectionFailed)
         expect(adapter.instance_variable_get(:@connection_broken)).to be true
         expect(calls).to eq([[:discard_all]])
+      end
+
+      [AwsAdvancedRubyDriverWrapper::Errors::ConnectionLifetimeExpiredError,
+       AwsAdvancedRubyDriverWrapper::Errors::ConnectionLifetimeFailedError].each do |error_class|
+        it "raises the translated connection error on a #{error_class.name.split('::').last}" do
+          discard_all_fails_once_with(error_class.new)
+
+          expect { adapter.reset! }.to raise_error(ActiveRecord::ConnectionFailed)
+          expect(adapter.instance_variable_get(:@connection_broken)).to be true
+          expect(calls).to eq([[:discard_all]])
+        end
       end
 
       it 'raises any other wrapper error unchanged, without reconfiguring' do

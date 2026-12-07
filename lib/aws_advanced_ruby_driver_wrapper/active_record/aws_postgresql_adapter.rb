@@ -111,11 +111,12 @@ module ActiveRecord
         return false if @connection_broken
 
         super
-      rescue AwsAdvancedRubyDriverWrapper::Errors::FailoverSuccessError => e
+      rescue AwsAdvancedRubyDriverWrapper::Errors::FailoverSuccessError,
+             AwsAdvancedRubyDriverWrapper::Errors::ConnectionLifetimeSuccessError => e
         # ActiveRecord probes the raw connection here, outside with_raw_connection, so the wrapper's error
         # would skip translate_exception. No statement of the caller's was in flight, so after forgetting the
         # statements prepared on the replaced connection and reconfiguring, the connection is usable on the
-        # new instance. Callers such as the pool reaper expect a boolean, not an error.
+        # new one. Callers such as the pool reaper expect a boolean, not an error.
         translate_exception(e, message: e.message, sql: nil, binds: [])
         true
       rescue AwsAdvancedRubyDriverWrapper::Errors::TransactionStateUnknownError => e
@@ -126,7 +127,9 @@ module ActiveRecord
         raise translated if transaction_open?
 
         false
-      rescue AwsAdvancedRubyDriverWrapper::Errors::FailoverFailedError => e
+      rescue AwsAdvancedRubyDriverWrapper::Errors::FailoverFailedError,
+             AwsAdvancedRubyDriverWrapper::Errors::ConnectionLifetimeExpiredError,
+             AwsAdvancedRubyDriverWrapper::Errors::ConnectionLifetimeFailedError => e
         # Translating marks the connection broken; false makes ActiveRecord replace it.
         translate_exception(e, message: e.message, sql: nil, binds: [])
         false
@@ -137,8 +140,9 @@ module ActiveRecord
       def reset!
         super
       rescue AwsAdvancedRubyDriverWrapper::Errors::FailoverSuccessError,
-             AwsAdvancedRubyDriverWrapper::Errors::TransactionStateUnknownError
-        # The wrapper is now connected to the new writer; finish the reset there, which also forgets the
+             AwsAdvancedRubyDriverWrapper::Errors::TransactionStateUnknownError,
+             AwsAdvancedRubyDriverWrapper::Errors::ConnectionLifetimeSuccessError
+        # The wrapper is now connected to a new physical connection; finish the reset there, which also forgets the
         # statements prepared on the replaced connection and resets the transaction state. Nothing is lost:
         # a reset discards the session and rolls back any open transaction anyway.
         begin
@@ -146,7 +150,9 @@ module ActiveRecord
         rescue AwsAdvancedRubyDriverWrapper::Errors::FailoverFailedError => e
           raise translate_exception(e, message: e.message, sql: nil, binds: [])
         end
-      rescue AwsAdvancedRubyDriverWrapper::Errors::FailoverFailedError => e
+      rescue AwsAdvancedRubyDriverWrapper::Errors::FailoverFailedError,
+             AwsAdvancedRubyDriverWrapper::Errors::ConnectionLifetimeExpiredError,
+             AwsAdvancedRubyDriverWrapper::Errors::ConnectionLifetimeFailedError => e
         raise translate_exception(e, message: e.message, sql: nil, binds: [])
       end
 
@@ -176,6 +182,16 @@ module ActiveRecord
         else
           exception
         end
+      end
+
+      private
+
+      # A broken connection's raw connection may be closed, and ActiveRecord's own check asks it for its
+      # transaction status, which raises on a closed connection and skips marking the connection unverified.
+      def retryable_query_error?(exception)
+        return false if @connection_broken
+
+        super
       end
     end
   end

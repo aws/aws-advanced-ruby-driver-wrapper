@@ -187,23 +187,30 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::ConnectionLifetimePlugin d
 
   describe '#subscribed_methods' do
     dialects = AwsAdvancedRubyDriverWrapper::DriverDialects
-    # The calls each driver makes to release the connection or something held on it. They are never
-    # refused, so an expired connection can always be disposed of.
-    release_methods_by_dialect = {
+    # The calls each driver makes to release the connection or something held on it, or to finish an
+    # operation the server has already received. They are never refused: an expired connection can
+    # always be disposed of, and a statement that already ran is never reported as not run.
+    unrefused_methods_by_dialect = {
       dialects::PgDriverDialect => %w[connection.close statement.close connection.lo_close connection.close_prepared
-                                      connection.close_portal connection.discard_results],
-      dialects::Mysql2DriverDialect => %w[connection.close statement.close result.free connection.abandon_results!],
-      dialects::TrilogyDriverDialect => %w[connection.close statement.close connection.abandon_results!]
+                                      connection.close_portal connection.discard_results
+                                      connection.get_result connection.get_last_result connection.consume_input
+                                      connection.get_copy_data connection.put_copy_data connection.put_copy_end
+                                      connection.block],
+      dialects::Mysql2DriverDialect => %w[connection.close statement.close result.free connection.abandon_results!
+                                          connection.async_result connection.next_result connection.more_results?
+                                          connection.store_result result.each],
+      dialects::TrilogyDriverDialect => %w[connection.close statement.close connection.abandon_results!
+                                           connection.next_result]
     }
 
-    release_methods_by_dialect.each do |dialect_class, release_methods|
+    unrefused_methods_by_dialect.each do |dialect_class, unrefused_methods|
       context "with the #{dialect_class.name.split('::').last}" do
         let(:network_bound_methods) { dialect_class::NETWORK_BOUND_METHODS }
         let(:driver_dialect) { double('DriverDialect', network_bound_methods:) }
 
-        it 'subscribes to connect and every call that reaches the database except the release calls' do
-          expect(network_bound_methods).to include(*release_methods)
-          expect(build_plugin.subscribed_methods).to eq(Set['connect'] | (network_bound_methods - Set.new(release_methods)))
+        it 'subscribes to connect and every call that reaches the database except the release and continuation calls' do
+          expect(network_bound_methods).to include(*unrefused_methods)
+          expect(build_plugin.subscribed_methods).to eq(Set['connect'] | (network_bound_methods - Set.new(unrefused_methods)))
         end
       end
     end

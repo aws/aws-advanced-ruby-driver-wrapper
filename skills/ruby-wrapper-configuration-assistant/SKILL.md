@@ -1047,6 +1047,10 @@ Limits how long the wrapper uses one database connection. Once a connection has 
   - `mysql2`: freeing a result, `abandon_results!`
   - `trilogy`: `abandon_results!`
   - `pg`: `lo_close`, `close_prepared`, `close_portal`, `discard_results`
+- Calls that finish an operation the server has already received never trigger the action either, because the statement has already run and must not be reported as not run. The action falls on the next call that starts a new operation:
+  - `pg`: `get_result`, `get_last_result`, `consume_input`, `block`, `get_copy_data`, `put_copy_data`, `put_copy_end`
+  - `mysql2`: `async_result`, `next_result`, `more_results?`, `store_result`, iterating a result
+  - `trilogy`: `next_result`
 - `pg`'s `reset` (and `reset_start` / `reset_poll`) is never refused either, because it reopens the connection in place. A connection that is open again afterwards starts a new lifetime, and after `close` the reset also clears the closed state, so the object serves calls again instead of raising `ConnectionLifetimeExpiredError`. Active Record's PostgreSQL adapter relies on this to recover the connection.
 - Monitoring connections opened by the wrapper itself are not affected.
 
@@ -1067,7 +1071,7 @@ Limits how long the wrapper uses one database connection. Once a connection has 
 
 All three errors are subclasses of `ConnectionLifetimeError`, which is a subclass of `AwsError`, so `rescue ConnectionLifetimeError` catches every outcome. Rescue the subclass when the handling differs: only `ConnectionLifetimeSuccessError` leaves a usable connection. None of them is a failover error: `ConnectionLifetimeSuccessError` is not a `FailoverSuccessError`, so a handler that retries only `FailoverSuccessError` does not retry it.
 
-**Under Active Record** (`aws_postgresql` / `aws_mysql2` / `aws_trilogy`): `ConnectionLifetimeSuccessError` is handled like `FailoverSuccessError` (prepared statement cache cleared, `configure_connection` re-run, error re-raised unchanged). `ConnectionLifetimeExpiredError` and `ConnectionLifetimeFailedError` are translated to `ActiveRecord::ConnectionFailed` and the connection is marked broken, so Active Record reconnects it on next use. With `close`, that means a new connection in its place: `aws_mysql2` and `aws_trilogy` open a new one, and `aws_postgresql` resets the closed one, which raises `PG::ConnectionBad` and makes Active Record open a new one, or, with `failover` enabled, fails over to a new connection and raises `FailoverSuccessError` once.
+**Under Active Record** (`aws_postgresql` / `aws_mysql2` / `aws_trilogy`): `ConnectionLifetimeSuccessError` is handled like `FailoverSuccessError` (prepared statement cache cleared, `configure_connection` re-run, error re-raised unchanged). `ConnectionLifetimeExpiredError` and `ConnectionLifetimeFailedError` are translated to `ActiveRecord::ConnectionFailed` and the connection is marked broken, so Active Record reconnects it on next use. Under `aws_postgresql` the same applies when the plugin acts during Active Record's own connection check (`active?`) or reset (`reset!`). After a replacement, `active?` returns `true` and `reset!` completes on the new connection, while after `close` or a failed replacement, `active?` returns `false` and `reset!` raises `ActiveRecord::ConnectionFailed`. With `close`, that means a new connection in its place: `aws_mysql2` and `aws_trilogy` open a new one, and `aws_postgresql` resets the closed one, which raises `PG::ConnectionBad` and makes Active Record open a new one, or, with `failover` enabled, fails over to a new connection and raises `FailoverSuccessError` once.
 
 ```yaml
 # config/database.yml

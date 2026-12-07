@@ -26,8 +26,8 @@ module AwsAdvancedRubyDriverWrapper
     # next call that would reach the database either replaces it with a new connection to the host
     # the application configured (+reconnect+) or closes it for good (+close+).
     #
-    # The age is only checked when such a call is made, so an idle connection is not touched until it
-    # is used again. A connection inside a transaction is left alone until the transaction ends.
+    # The age is only checked when such a call starts a new operation, so an idle connection is not
+    # touched until it is used again. A connection inside a transaction is left alone until the transaction ends.
     class ConnectionLifetimePlugin
       include Logging
 
@@ -48,6 +48,24 @@ module AwsAdvancedRubyDriverWrapper
         RubyMethod::CONNECTION_LO_CLOSE.name,
         RubyMethod::CONNECTION_CLOSE_PREPARED.name,
         RubyMethod::CONNECTION_CLOSE_PORTAL.name
+      ].freeze
+
+      # Calls that finish an operation the server has already received: waiting for or reading its
+      # results, or sending the rest of a COPY. Refusing one would close the connection after the
+      # statement ran and report it as not run, so an application that retried it would run it twice.
+      CONTINUATION_METHODS = Set[
+        RubyMethod::CONNECTION_GET_RESULT.name,
+        RubyMethod::CONNECTION_GET_LAST_RESULT.name,
+        RubyMethod::CONNECTION_CONSUME_INPUT.name,
+        RubyMethod::CONNECTION_BLOCK.name,
+        RubyMethod::CONNECTION_GET_COPY_DATA.name,
+        RubyMethod::CONNECTION_PUT_COPY_DATA.name,
+        RubyMethod::CONNECTION_PUT_COPY_END.name,
+        RubyMethod::CONNECTION_ASYNC_RESULT.name,
+        RubyMethod::CONNECTION_NEXT_RESULT.name,
+        RubyMethod::CONNECTION_MORE_RESULTS.name,
+        RubyMethod::CONNECTION_STORE_RESULT.name,
+        RubyMethod::RESULT_EACH.name
       ].freeze
 
       # Calls that reopen the physical connection in place. Active Record's PostgreSQL adapter
@@ -72,7 +90,7 @@ module AwsAdvancedRubyDriverWrapper
         @action = self.class.action(props)
 
         network_methods = service_container.dialect_service.driver_dialect.network_bound_methods
-        @subscribed_methods = (Set[RubyMethod::CONNECT.name] | (network_methods - RELEASE_METHODS)).freeze
+        @subscribed_methods = (Set[RubyMethod::CONNECT.name] | (network_methods - RELEASE_METHODS - CONTINUATION_METHODS)).freeze
         @reopen_methods = REOPEN_METHODS & network_methods
 
         # Keyed by the connection object itself: two driver connections never compare equal by
