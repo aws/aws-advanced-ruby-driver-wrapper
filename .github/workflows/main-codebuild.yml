@@ -78,7 +78,7 @@ jobs:
       # max-depth: 0, config-file: mlc_config.json) runs: markdown-link-check over every *.md file
       # in the repository, failing if the output reports an error.
       - name: 'Set up Node.js'
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
       - name: 'Check Markdown links'
@@ -108,7 +108,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Set up Ruby
-        uses: ruby/setup-ruby@b3aaceaef7e0ee231b499e7b5f49c03fc1d32199 # v1
+        uses: ruby/setup-ruby@dded702b094698505298fa97dd589e6cd7f0db38 # v1
         with:
           ruby-version: '3.3'
           bundler-cache: true
@@ -123,7 +123,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Set up Ruby
-        uses: ruby/setup-ruby@b3aaceaef7e0ee231b499e7b5f49c03fc1d32199 # v1
+        uses: ruby/setup-ruby@dded702b094698505298fa97dd589e6cd7f0db38 # v1
         with:
           ruby-version: '3.3'
       - name: Check internal PostgreSQL SQL is schema-qualified
@@ -149,7 +149,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Set up Ruby ${{ matrix.ruby-version }}
-        uses: ruby/setup-ruby@b3aaceaef7e0ee231b499e7b5f49c03fc1d32199 # v1
+        uses: ruby/setup-ruby@dded702b094698505298fa97dd589e6cd7f0db38 # v1
         with:
           ruby-version: ${{ matrix.ruby-version }}
           bundler-cache: true

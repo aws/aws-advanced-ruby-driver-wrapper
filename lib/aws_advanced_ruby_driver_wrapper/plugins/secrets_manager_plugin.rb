@@ -87,14 +87,26 @@ module AwsAdvancedRubyDriverWrapper
           @pending_refreshes.clear
         end
 
-        # The secret's value depends on which secret is read, from which region and endpoint, and
-        # with which AWS credentials, so all of them are part of the key. Connections that differ in
-        # any of them neither share a cached secret nor wait on each other's fetch.
+        # The cached entry depends on which secret is read, from which region and endpoint, with
+        # which AWS credentials, and which JSON fields are picked from it as the username and
+        # password, so all of them are part of the key. Connections that differ in any of them
+        # neither share a cached secret nor wait on each other's fetch. For example, an app user and
+        # a migration user stored in one secret under different JSON keys get separate entries.
+        #
+        # The key is an array rather than a delimited string, so values that contain the delimiter
+        # (an ARN, an endpoint URL, or a JSON key name) cannot make two different keys look equal.
+        # Each part is a frozen copy: a Hash freezes a copy of a String key but not of the strings
+        # inside an Array key, so without the copy, a caller mutating a configured value would
+        # change a stored key in place and its entry could no longer be found.
         #
         # @param endpoint [String, nil] the custom Secrets Manager endpoint, if any
+        # @param username_key [String] the secret's JSON key holding the database username
+        # @param password_key [String] the secret's JSON key holding the database password
         # @param credentials_identity [String] from {Utils::AwsCredentialsUtils.identity}
-        def cache_key(secret_id, region, endpoint, credentials_identity)
-          "#{secret_id}:#{region}:#{endpoint}:#{credentials_identity}"
+        def cache_key(secret_id, region, endpoint, username_key, password_key, credentials_identity)
+          [secret_id, region, endpoint, username_key, password_key, credentials_identity]
+            .map { |part| part && -part.to_s }
+            .freeze
         end
       end
 
@@ -254,7 +266,8 @@ module AwsAdvancedRubyDriverWrapper
       def secret_cache_key(credentials)
         return nil if credentials.nil?
 
-        self.class.cache_key(@secret_id, @region, @endpoint, Utils::AwsCredentialsUtils.identity(credentials))
+        self.class.cache_key(@secret_id, @region, @endpoint, @username_key, @password_key,
+                             Utils::AwsCredentialsUtils.identity(credentials))
       end
 
       def fetch_synchronously(cache_key, credentials)

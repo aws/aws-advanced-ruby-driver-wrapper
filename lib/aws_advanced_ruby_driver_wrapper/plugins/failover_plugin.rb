@@ -41,6 +41,12 @@ module AwsAdvancedRubyDriverWrapper
       TELEMETRY_WRITER_FAILOVER = 'failover to writer host'
       TELEMETRY_READER_FAILOVER = 'failover to replica'
 
+      PLUGIN_CODE = 'failover'
+
+      # Connection hosts already warned about a missing cluster_instance_host_pattern, so that the warning is
+      # logged once per host rather than once per connection.
+      MISSING_PATTERN_WARNED_HOSTS = Concurrent::Set.new
+
       def initialize(service_container, props = ::Concurrent::Map.new)
         @service_container = service_container
         @wrapper_props = props
@@ -65,28 +71,9 @@ module AwsAdvancedRubyDriverWrapper
 
       def connect(host_info, driver_props, is_initial_connection, pipeline_callable)
         init_failover_mode
-
-        unless PropertyDefinition::ENABLE_CONNECT_FAILOVER.get_bool(@wrapper_props)
-          return verified_connection(is_initial_connection, host_info, driver_props, pipeline_callable)
-        end
-
-        topology_host = host_service.hosts.find { |h| h.host_and_port == host_info&.host_and_port }
-
-        if !topology_host.nil? && topology_host.availability == Host::HostAvailability::UNAVAILABLE
-          host_service.refresh_host_list
-          return connect_via_failover(is_initial_connection)
-        end
-
-        begin
-          conn = verified_connection(is_initial_connection, host_info, driver_props, pipeline_callable)
-          host_service.refresh_host_list if is_initial_connection
-          conn
-        rescue StandardError => e
-          raise unless trigger_failover?(e)
-
-          host_service.set_availability(host_info, Host::HostAvailability::UNAVAILABLE)
-          connect_via_failover(is_initial_connection)
-        end
+        conn = connect_with_failover(host_info, driver_props, is_initial_connection, pipeline_callable)
+        warn_if_instance_host_pattern_missing if is_initial_connection
+        conn
       end
 
       def execute(method_name, pipeline_callable, *, **, &)
@@ -116,6 +103,103 @@ module AwsAdvancedRubyDriverWrapper
       end
 
       private
+
+      def connect_with_failover(host_info, driver_props, is_initial_connection, pipeline_callable)
+        unless PropertyDefinition::ENABLE_CONNECT_FAILOVER.get_bool(@wrapper_props)
+          return verified_connection(is_initial_connection, host_info, driver_props, pipeline_callable)
+        end
+
+        topology_host = host_service.hosts.find { |h| h.host_and_port == host_info&.host_and_port }
+
+        if !topology_host.nil? && topology_host.availability == Host::HostAvailability::UNAVAILABLE
+          host_service.refresh_host_list
+          return connect_via_failover(is_initial_connection)
+        end
+
+        begin
+          conn = verified_connection(is_initial_connection, host_info, driver_props, pipeline_callable)
+          host_service.refresh_host_list if is_initial_connection
+          conn
+        rescue StandardError => e
+          raise unless trigger_failover?(e)
+
+          host_service.set_availability(host_info, Host::HostAvailability::UNAVAILABLE)
+          connect_via_failover(is_initial_connection)
+        end
+      end
+
+      # Failover needs DB instance hosts it can resolve. Whether it has them is only known once the initial
+      # connection has settled the dialect: cluster dialects (Aurora, RDS Multi-AZ DB cluster) then use an
+      # RdsHostListProvider, which reports whether the instance host pattern is missing. A single instance or a
+      # community database never has one, so it isn't affected. A missing pattern is logged as a warning, once
+      # per host, and the connection is still returned; failover then fails immediately (see
+      # #raise_if_instance_host_pattern_missing).
+      def warn_if_instance_host_pattern_missing
+        return unless instance_host_pattern_missing?
+
+        host = connection_service.initial_host_info&.host
+        return unless MISSING_PATTERN_WARNED_HOSTS.add?(host)
+
+        logger.warn("#{missing_instance_host_pattern_problem(host)}. Failover will fail with FailoverFailedError. " \
+                    "#{missing_instance_host_pattern_fix}")
+      end
+
+      # Failover can't reach any DB instance when the instance host pattern is missing, since the instance hosts
+      # are bare instance identifiers. Failing right away, with the same explanation as the warning logged at
+      # connect, is better than retrying them until failover_timeout_sec.
+      #
+      # @raise [Errors::FailoverFailedError] if the instance host pattern is missing
+      def raise_if_instance_host_pattern_missing
+        return unless instance_host_pattern_missing?
+
+        host = connection_service.initial_host_info&.host
+        raise Errors::FailoverFailedError,
+              "Failover is not possible. #{missing_instance_host_pattern_problem(host)}. #{missing_instance_host_pattern_fix}"
+      end
+
+      def instance_host_pattern_missing?
+        provider = host_service.host_list_provider
+        provider.respond_to?(:instance_host_pattern_missing?) && provider.instance_host_pattern_missing?
+      end
+
+      # @return [Boolean] whether wrapper_plugins was set by the user. This plugin is loaded, so it is in the list.
+      def plugin_requested_explicitly?
+        @wrapper_props.key?(PropertyDefinition::PLUGINS.name)
+      end
+
+      # The warning logged at connect and the error raised by failover are both built from the methods below, so
+      # they describe the problem and its fix the same way.
+
+      # @return [String] a clause, without trailing punctuation, saying why the instance hosts can't be built
+      def missing_instance_host_pattern_reason(host)
+        "The connection host '#{host}' is not a recognized RDS endpoint and " \
+          "#{PropertyDefinition::CLUSTER_INSTANCE_HOST_PATTERN.name} is not set"
+      end
+
+      # @return [String] what to set cluster_instance_host_pattern to, phrased to follow "Set" or "set"
+      def instance_host_pattern_setting
+        "#{PropertyDefinition::CLUSTER_INSTANCE_HOST_PATTERN.name} to a DNS pattern that resolves to the cluster's " \
+          "instances (for example, '?.XXX.us-east-1.rds.amazonaws.com', or '?' if bare instance identifiers " \
+          'resolve in your environment)'
+      end
+
+      # @return [String] a clause, without trailing punctuation, describing the problem
+      def missing_instance_host_pattern_problem(host)
+        "#{missing_instance_host_pattern_reason(host)}, so the #{self.class::PLUGIN_CODE} plugin cannot build " \
+          'DB instance hosts from the cluster topology'
+      end
+
+      # @return [String] the fixes, as one or more full sentences
+      def missing_instance_host_pattern_fix
+        plugin_code = self.class::PLUGIN_CODE
+        remedy = if plugin_requested_explicitly?
+                   "remove #{plugin_code} from #{PropertyDefinition::PLUGINS.name}"
+                 else
+                   "set #{PropertyDefinition::PLUGINS.name} to a list without #{plugin_code} (it is enabled by default)"
+                 end
+
+        "Set #{instance_host_pattern_setting}, or #{remedy}."
+      end
 
       def connect_via_failover(is_initial_connection)
         begin
@@ -235,7 +319,10 @@ module AwsAdvancedRubyDriverWrapper
         return unless @service_container.session_state_service.in_transaction?
 
         begin
-          driver_dialect.execute(conn, 'ROLLBACK')
+          # The application owns this connection: bound the wait, but leave it open if the ROLLBACK times out.
+          dialect_service.with_query_timeout(conn, close_on_timeout: false) do
+            driver_dialect.execute(conn, 'ROLLBACK')
+          end
         rescue StandardError
           nil
         end
@@ -310,6 +397,7 @@ module AwsAdvancedRubyDriverWrapper
         failover_deadline = failover_start + @failover_timeout
 
         logger.info { 'Starting reader failover' }
+        raise_if_instance_host_pattern_missing
 
         unless host_service.force_refresh_host_list?(verify_writer: false, timeout_sec: 0)
           raise Errors::FailoverFailedError, 'The request to discover the new topology was unsuccessful'
@@ -337,6 +425,7 @@ module AwsAdvancedRubyDriverWrapper
         result = nil
 
         logger.info { 'Starting writer failover' }
+        raise_if_instance_host_pattern_missing
 
         begin
           unless host_service.force_refresh_host_list?(verify_writer: true, timeout_sec: @failover_timeout)
@@ -448,7 +537,8 @@ module AwsAdvancedRubyDriverWrapper
       def attempt_reader_connection(host_info)
         conn = @service_container.plugin_manager.connect(host_info, connection_service.driver_props, false, plugin_to_skip: self)
         # Since the roles in the host list might not be accurate, we execute a query to check the instance's role.
-        role = db_dialect.host_role(conn)
+        # A candidate connection the wrapper opened and has not handed out, so it may be closed on timeout.
+        role = dialect_service.with_query_timeout(conn, close_on_timeout: true) { db_dialect.host_role(conn) }
 
         if role == Host::HostRole::READER || @failover_mode != FailoverMode::STRICT_READER
           updated_host = host_info.deep_dup(role: role)
@@ -491,7 +581,9 @@ module AwsAdvancedRubyDriverWrapper
         end
 
         conn = connect_func.call
-        if db_dialect.host_role(conn) == Host::HostRole::WRITER
+        # Not handed to the application yet, so the wrapper may close it on timeout.
+        role = dialect_service.with_query_timeout(conn, close_on_timeout: true) { db_dialect.host_role(conn) }
+        if role == Host::HostRole::WRITER
           host_service.refresh_host_list
           return conn
         end

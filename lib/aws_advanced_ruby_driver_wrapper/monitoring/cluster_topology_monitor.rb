@@ -107,7 +107,7 @@ module AwsAdvancedRubyDriverWrapper
             end
           else
             # Monitoring thread is mid-query. Detach without closing — the monitoring thread will close the
-            # connection after its query completes (via read_timeout for MySQL or keepalives for PG).
+            # connection after its query completes (via read_timeout for MySQL or pg_query_timeout_sec for PG).
             @monitoring_connection.set(nil, close_old: false)
           end
           @verified_writer = false
@@ -395,7 +395,8 @@ module AwsAdvancedRubyDriverWrapper
       end
 
       def check_host_role(conn)
-        @service_container.dialect_service.db_dialect.host_role(conn)
+        dialect_service = @service_container.dialect_service
+        dialect_service.with_monitoring_query_timeout(conn, @monitoring_wrapper_props) { dialect_service.db_dialect.host_role(conn) }
       rescue StandardError => e
         logger.debug("[#{@cluster_id}] host_role check failed: #{e.message}")
         nil
@@ -414,7 +415,7 @@ module AwsAdvancedRubyDriverWrapper
       end
 
       def reader_fetch_topology(conn, host_info, writer_changed)
-        hosts = query_topology(conn)
+        hosts = query_topology_or_nil(conn)
         return writer_changed if hosts.nil?
 
         @panic_mutex.synchronize do
@@ -501,8 +502,21 @@ module AwsAdvancedRubyDriverWrapper
         nil
       end
 
+      # Instance monitors must outlive a failed query: the host being monitored is often the instance that is
+      # restarting (e.g. the promoted writer), and an error escaping the monitor loop would end its thread for good,
+      # since a monitor that is still registered is never respawned. On error the next iteration's role check fails
+      # too and reconnects.
+      def query_topology_or_nil(conn)
+        query_topology(conn)
+      rescue StandardError => e
+        logger.debug("[#{@cluster_id}] Instance monitor topology query failed: #{e.message}")
+        nil
+      end
+
       def query_topology(conn)
-        @topology_utils.query_topology(conn, @initial_host_info, @instance_template)
+        @service_container.dialect_service.with_monitoring_query_timeout(conn, @monitoring_wrapper_props) do
+          @topology_utils.query_topology(conn, @initial_host_info, @instance_template)
+        end
       end
 
       def stored_hosts

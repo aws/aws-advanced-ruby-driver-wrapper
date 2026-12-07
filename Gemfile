@@ -28,7 +28,7 @@ gem 'trilogy', '>= 2.13.2'
 group :development do
   gem 'bundler'
   gem 'rdoc'
-  gem 'rubocop', '~> 1.92'
+  gem 'rubocop', '~> 1.93'
   gem 'rubocop-performance', '~> 1.27'
   gem 'yard', '>= 0.9.44'
 end
@@ -39,13 +39,13 @@ end
 
 group :test do
   gem 'aws-sdk-kms'
-  gem 'aws-sdk-rds', '~> 1.334.0'
+  gem 'aws-sdk-rds', '~> 1.339.0'
   gem 'aws-sdk-secretsmanager'
   gem 'debug'
   gem 'dotenv'
   gem 'opentelemetry-exporter-otlp'
-  gem 'opentelemetry-exporter-otlp-metrics', '~> 0.15.0'
-  gem 'opentelemetry-metrics-sdk', '~> 0.22.0'
+  gem 'opentelemetry-exporter-otlp-metrics', '~> 0.15.1'
+  gem 'opentelemetry-metrics-sdk', '~> 0.22.1'
   gem 'opentelemetry-propagator-xray'
   gem 'opentelemetry-sdk'
   gem 'rspec'
