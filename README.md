@@ -244,6 +244,28 @@ Technical documentation regarding the functionality of the AWS Advanced Ruby Dri
 
 Support for Blue/Green deployments using the wrapper requires specific metadata tables. Please refer to the plugin documentation for the supported database engine versions.
 
+#### Aurora Data Groups and DB Cluster Groups
+
+[Aurora data groups](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-data-groups.html) and [database cluster groups for Aurora](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/databaseclustergroups.html) are in preview. Their endpoints do not lead to a fixed set of database instances, so the `failover`, `gdb_failover`, `initial_connection`, `custom_endpoint` and `bg` plugins are not compatible with either endpoint. The default plugins are `failover,initial_connection`, so set `wrapper_plugins` explicitly, for example to `''` or to an authentication plugin. The authentication plugins require `iam_region` or `secret_region`. See [Plugin Compatibility](https://aws.github.io/aws-advanced-wrapper-docs/ruby/compatibility/endpoints).
+
+ActiveRecord sends setup statements on every new connection that a DB cluster group routing endpoint rejects. Both failures reproduce with the stock adapters and no wrapper. Data group endpoints are not affected, because they connect to a DB cluster directly.
+
+- `aws_postgresql`: the adapter queries the `pg_type` system catalog to build its type map, and the connection fails with `PG::FeatureNotSupported: APG catalog query rewrite is not yet supported`. No ActiveRecord setting skips the query, so there is no workaround through ActiveRecord. Connecting with the wrapper directly works.
+- `aws_mysql2` and `aws_trilogy`: the adapter sets `sql_mode` to an expression built from `@@sql_mode`, and the routing layer accepts only a literal value. Set a literal `sql_mode` under `variables`:
+
+```yaml
+# config/database.yml
+production:
+  adapter: aws_mysql2
+  host: <cluster-group-name>.rw-<XYZ>.db-cluster-group.<region>.rds.amazonaws.com
+  username: '<username>'
+  password: '<password>'
+  ssl_mode: required
+  wrapper_plugins: ''
+  variables:
+    sql_mode: STRICT_ALL_TABLES,NO_AUTO_VALUE_ON_ZERO
+```
+
 ## Getting Help and Opening Issues
 
 If you encounter a bug with the AWS Advanced Ruby Driver Wrapper, we would like to hear about it.
