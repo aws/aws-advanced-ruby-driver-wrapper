@@ -195,7 +195,14 @@ module AwsAdvancedRubyDriverWrapper
           end
 
           Concurrent::Promises.zip(*futures).wait(TERMINATION_TIMEOUT_SEC)
-          winner.get
+          # Atomically swap in a closed sentinel so any future that connects after the
+          # deadline sees a non-nil winner and closes its connection instead of leaking it.
+          result = nil
+          winner.update do |current|
+            result = current
+            :closed
+          end
+          result
         end
 
         def try_connect_single_ip_address(ip_address, host_info)
