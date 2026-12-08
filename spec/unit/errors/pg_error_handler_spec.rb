@@ -39,9 +39,15 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Errors::PgErrorHandler do
       expect(handler.network_error_by_sql_state?('58030')).to be true
     end
 
-    it 'returns true for connection error prefix (08xxx)' do
+    it 'returns true for connection error prefix (08xxx) except 08004' do
       expect(handler.network_error_by_sql_state?('08001')).to be true
       expect(handler.network_error_by_sql_state?('08006')).to be true
+    end
+
+    it 'returns false for 08004 (SCRAM / no password) even though 08 is a network prefix' do
+      # 08004 is a login error — a missing password is not fixed by failover to another host.
+      # Login errors take precedence over network-prefix matching (mirrors JDBC PR #2318).
+      expect(handler.network_error_by_sql_state?('08004')).to be false
     end
 
     it 'returns true for unexpected error prefix (99xxx)' do
