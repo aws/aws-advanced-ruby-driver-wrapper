@@ -246,12 +246,20 @@ Support for Blue/Green deployments using the wrapper requires specific metadata 
 
 #### Aurora Data Groups and DB Cluster Groups
 
-[Aurora data groups](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-data-groups.html) and [database cluster groups for Aurora](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/databaseclustergroups.html) are in preview. Their endpoints do not lead to a fixed set of database instances, so the `failover`, `gdb_failover`, `initial_connection`, `custom_endpoint` and `bg` plugins are not compatible with either endpoint. The default plugins are `failover,initial_connection`, so set `wrapper_plugins` explicitly, for example to `''` or to an authentication plugin. The authentication plugins require `iam_region` or `secret_region`. See [Plugin Compatibility](https://aws.github.io/aws-advanced-wrapper-docs/ruby/compatibility/endpoints).
+[Aurora data groups](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-data-groups.html) and [DB cluster groups for Aurora](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/databaseclustergroups.html) are in preview. Find your endpoint and adapter in this table:
 
-ActiveRecord sends setup statements on every new connection that a DB cluster group routing endpoint rejects. Both failures reproduce with the stock adapters and no wrapper. Data group endpoints are not affected, because they connect to a DB cluster directly.
+| Endpoint | Adapter | Supported | What to do |
+| --- | --- | --- | --- |
+| Data group | `aws_postgresql`, `aws_mysql2`, `aws_trilogy` | Yes | [Set `wrapper_plugins`](#set-wrapper_plugins). |
+| DB cluster group | `aws_mysql2`, `aws_trilogy` | Yes | [Set `wrapper_plugins`](#set-wrapper_plugins) and [a literal `sql_mode`](#set-a-literal-sql_mode-for-mysql). |
+| DB cluster group | `aws_postgresql` | No | Connect ActiveRecord to a DB cluster endpoint instead, or [use the wrapper without ActiveRecord](#use-the-postgresql-wrapper-without-activerecord). |
 
-- `aws_postgresql`: the adapter queries the `pg_type` system catalog to build its type map, and the connection fails with `PG::FeatureNotSupported: APG catalog query rewrite is not yet supported`. No ActiveRecord setting skips the query, so there is no workaround through ActiveRecord. Connecting with the wrapper directly works.
-- `aws_mysql2` and `aws_trilogy`: the adapter sets `sql_mode` to an expression built from `@@sql_mode`, and the routing layer accepts only a literal value. Set a literal `sql_mode` under `variables`:
+##### Set `wrapper_plugins`
+ Data group endpoints and DB cluster group endpoints are not compatible with topology-based plugins like the `failover`, `gdb_failover`, `initial_connection`, `custom_endpoint` and `bg` plugins at the moment. Since the default plugin list includes `failover` and `initial_connection`, when using these endpoints, explicitly set `wrapper_plugins` to the plugins you need.
+
+##### Set a literal `sql_mode` for MySQL
+
+On every new connection, ActiveRecord sets `sql_mode` to an expression built from `@@sql_mode`, and a DB cluster group endpoint accepts only a literal value. The stock `mysql2` and `trilogy` adapters fail the same way. Set a literal `sql_mode` under `variables`:
 
 ```yaml
 # config/database.yml
@@ -264,6 +272,26 @@ production:
   wrapper_plugins: ''
   variables:
     sql_mode: STRICT_ALL_TABLES,NO_AUTO_VALUE_ON_ZERO
+```
+
+##### Use the PostgreSQL wrapper without ActiveRecord
+
+On every new connection, ActiveRecord queries the `pg_type` system catalog to build its type map, and a DB cluster group endpoint rejects the query with `PG::FeatureNotSupported: APG catalog query rewrite is not yet supported`. No ActiveRecord setting skips the query, and the stock `postgresql` adapter fails the same way. The wrapper's `pg` connection does not run that query, so it can connect to a DB cluster group endpoint:
+
+```ruby
+# main.rb
+require 'aws_advanced_ruby_driver_wrapper/postgresql'
+
+conn = AwsAdvancedRubyDriverWrapper::WrapperPgConnection.new(
+  host: '<cluster-group-name>.rw-<XYZ>.db-cluster-group.<region>.rds.amazonaws.com',
+  dbname: '<database>',
+  user: '<username>',
+  password: '<password>',
+  sslmode: 'require',
+  wrapper_plugins: ''
+)
+puts conn.exec('SELECT 1').getvalue(0, 0)
+conn.close
 ```
 
 ## Getting Help and Opening Issues
