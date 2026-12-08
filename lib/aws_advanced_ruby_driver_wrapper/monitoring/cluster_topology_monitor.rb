@@ -77,7 +77,7 @@ module AwsAdvancedRubyDriverWrapper
         @topology_cv = ConditionVariable.new
         @update_requested = false
 
-        @instance_monitors = {} # { host_string => Thread }
+        @instance_monitors = Concurrent::Map.new # { host_string => Thread }
         @instance_monitor_connections = Concurrent::Map.new # { host_string => raw connection }
         @stop_instance_monitors = false
         @instance_monitors_writer_conn = MonitorConnection.new(service_container.dialect_service.driver_dialect)
@@ -631,7 +631,6 @@ module AwsAdvancedRubyDriverWrapper
       def reset!
         logger.debug("[#{@cluster_id}] Monitor reset")
         @stop_instance_monitors = true
-        close_instance_monitor_connections
         close_instance_monitors
         @stop_instance_monitors = false
         @monitoring_conn_lock.synchronize { @monitoring_connection.set(nil) }
@@ -659,6 +658,7 @@ module AwsAdvancedRubyDriverWrapper
 
       def close_instance_monitors
         @stop_instance_monitors = true
+        close_instance_monitor_connections
         @instance_monitors.each_value do |t|
           t.join(5)
           t.kill if t.alive?
