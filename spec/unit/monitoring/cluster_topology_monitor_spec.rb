@@ -563,4 +563,22 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Monitoring::ClusterTopologyMonitor 
       expect(monitor.instance_variable_get(:@writer_info)).to be_nil
     end
   end
+
+  describe '#close_instance_monitors' do
+    context 'when instance monitors are running' do
+      it 'closes connections before joining threads' do
+        call_order = []
+        fake_thread = instance_double(Thread, alive?: false)
+        fake_conn   = instance_double('Connection')
+        monitor.instance_variable_get(:@instance_monitors)['fake-host']            = fake_thread
+        monitor.instance_variable_get(:@instance_monitor_connections)['fake-host'] = fake_conn
+        allow(driver_dialect).to receive(:close_connection) { call_order << :connection_closed }
+        allow(fake_thread).to receive(:join) { call_order << :thread_joined }
+
+        monitor.send(:close_instance_monitors)
+
+        expect(call_order).to eq %i[connection_closed thread_joined]
+      end
+    end
+  end
 end
