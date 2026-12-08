@@ -50,11 +50,103 @@ module AwsAdvancedRubyDriverWrapper
         # Logged at most once per process, so disabling the metadata cache does not warn on every
         # connection.
         @metadata_cache_warning_logged = false
-        class << self
-          attr_accessor :metadata_cache_warning_logged
+        @shared_registry = {}
+        @shared_registry_lock = Mutex.new
+
+        # Resources shared across all KmsEncryptionUtility instances with the same
+        # EncryptionConfig in a process. Reference-counted: created on first use,
+        # shut down when the last connection releases them.
+        class SharedResources
+          attr_reader :data_key_cache
+
+          def initialize(config)
+            @data_key_cache = DataKeyCache.new(
+              max_size: config.data_key_cache_max_size,
+              ttl_sec: config.data_key_cache_expiration_sec,
+              enabled: config.data_key_cache_enabled
+            )
+            @metadata_manager = nil
+            @ref_count = 1
+            @lock = Mutex.new
+          end
+
+          def retain
+            @lock.synchronize { @ref_count += 1 }
+          end
+
+          def release
+            @lock.synchronize { (@ref_count -= 1) <= 0 }
+          end
+
+          def metadata_manager
+            @lock.synchronize { @metadata_manager }
+          end
+
+          def install_metadata_manager(metadata_manager)
+            @lock.synchronize do
+              return false if @metadata_manager
+
+              @metadata_manager = metadata_manager
+              true
+            end
+          end
+
+          # Clears a previously installed MetadataManager only when it is still the same instance.
+          # Guards against a race where another manager was installed between a failed start and
+          # this rollback.
+          def clear_metadata_manager(metadata_manager)
+            @lock.synchronize { @metadata_manager = nil if @metadata_manager.equal?(metadata_manager) }
+          end
         end
 
-        attr_reader :config, :audit_logger, :data_key_cache
+        class << self
+          attr_accessor :metadata_cache_warning_logged
+
+          # EncryptionConfig is a Data class (Ruby 3.2+), which provides value-based hash/eql?
+          # automatically. The registry relies on that: two configs with identical field values
+          # must resolve to the same slot. Any future change that removes Data.define or adds
+          # mutable fields must re-examine this.
+          def acquire_shared(config)
+            @shared_registry_lock.synchronize do
+              entry = @shared_registry[config]
+              if entry
+                entry.retain
+                AwsAdvancedRubyDriverWrapper.logger.debug do
+                  "Reusing shared #{PLUGIN_NAME} resources (ref_count now #{entry.instance_variable_get(:@ref_count)})"
+                end
+              else
+                entry = SharedResources.new(config)
+                @shared_registry[config] = entry
+                AwsAdvancedRubyDriverWrapper.logger.debug { "Created new shared #{PLUGIN_NAME} resources" }
+              end
+              entry
+            end
+          end
+
+          def release_shared(config, shared_resources)
+            @shared_registry_lock.synchronize do
+              should_shutdown = shared_resources.release
+              @shared_registry.delete(config) if should_shutdown
+              should_shutdown
+            end
+          end
+
+          # Resets the class-level shared registry. For use in test after-blocks only.
+          def reset_shared_registry!
+            @shared_registry_lock.synchronize { @shared_registry = {} }
+          end
+        end
+
+        attr_reader :config, :audit_logger
+
+        def data_key_cache
+          @shared_resources.data_key_cache
+        end
+
+        # @return [MetadataManager, nil] nil until {#ensure_initialized} has run
+        def metadata_manager
+          @shared_resources.metadata_manager
+        end
 
         # @param service_container [Services::ServiceContainer]
         # @param props [Concurrent::Map, Hash] the wrapper properties
@@ -73,11 +165,7 @@ module AwsAdvancedRubyDriverWrapper
           @closed = false
 
           @audit_logger = AuditLogger.new(@config.audit_logging_enabled)
-          @data_key_cache = DataKeyCache.new(
-            max_size: @config.data_key_cache_max_size,
-            ttl_sec: @config.data_key_cache_expiration_sec,
-            enabled: @config.data_key_cache_enabled
-          )
+          @shared_resources = self.class.acquire_shared(@config)
 
           logger.debug do
             "Loaded the kms_encryption configuration: region=#{@config.kms_region}, " \
@@ -120,11 +208,6 @@ module AwsAdvancedRubyDriverWrapper
           nil
         end
 
-        # @return [MetadataManager, nil] nil until {#ensure_initialized} has run
-        def metadata_manager
-          @lock.synchronize { @metadata_manager }
-        end
-
         # @return [KeyManager, nil] nil until {#ensure_initialized} has run
         def key_manager
           @lock.synchronize { @key_manager }
@@ -142,9 +225,8 @@ module AwsAdvancedRubyDriverWrapper
         # @raise [Errors::EncryptionPluginError] if the components cannot be built
         def validate_schema
           ensure_initialized
-          validator, metadata_manager = @lock.synchronize { [@schema_validator, @metadata_manager] }
-
-          metadata_manager.with_connection(operation: 'VALIDATE_SCHEMA') { |connection| validator.validate(connection) }
+          validator = @lock.synchronize { @schema_validator }
+          @shared_resources.metadata_manager.with_connection(operation: 'VALIDATE_SCHEMA') { |connection| validator.validate(connection) }
         end
 
         # The KMS client, created on first use.
@@ -171,23 +253,27 @@ module AwsAdvancedRubyDriverWrapper
           nil
         end
 
-        # Releases everything the plugin holds: the background metadata refresh, the cached data
-        # keys, and the KMS client.
+        # Releases this connection's hold on shared resources (metadata refresh, data key cache) —
+        # shutting them down only when no other connection shares this EncryptionConfig — and
+        # closes the KMS client.
         #
         # @return [void]
         def cleanup
-          return if @lock.synchronize { @closed }
+          kms_client = @lock.synchronize do
+            return if @closed
+
+            @closed = true
+            @initialized = false
+            @kms_client
+          end
 
           logger.debug("Cleaning up #{PLUGIN_NAME}")
 
-          metadata_manager, data_key_cache, kms_client = @lock.synchronize do
-            @closed = true
-            @initialized = false
-            [@metadata_manager, @data_key_cache, @kms_client]
+          if self.class.release_shared(@config, @shared_resources)
+            logger.debug("Shutting down shared #{PLUGIN_NAME} resources (last connection)")
+            quietly('stop the metadata refresh') { @shared_resources.metadata_manager&.shutdown }
+            quietly('clear the data key cache') { @shared_resources.data_key_cache.shutdown }
           end
-
-          quietly('stop the metadata refresh') { metadata_manager&.shutdown }
-          quietly('clear the data key cache') { data_key_cache&.shutdown }
           quietly('close the KMS client') { kms_client.close if kms_client.respond_to?(:close) }
 
           logger.debug("Finished cleaning up #{PLUGIN_NAME}")
@@ -217,18 +303,28 @@ module AwsAdvancedRubyDriverWrapper
             service_container: @service_container,
             sql_runner: @sql_runner,
             config: @config,
-            data_key_cache: @data_key_cache,
+            data_key_cache: @shared_resources.data_key_cache,
             audit_logger: @audit_logger
           )
-          @metadata_manager = MetadataManager.new(
-            service_container: @service_container,
-            sql_runner: @sql_runner,
-            config: @config,
-            audit_logger: @audit_logger
-          )
-          @schema_validator = SchemaValidator.new(@config.metadata_schema, @sql_runner)
 
-          @metadata_manager.start
+          if @shared_resources.metadata_manager.nil?
+            metadata_manager = MetadataManager.new(
+              service_container: @service_container,
+              sql_runner: @sql_runner,
+              config: @config,
+              audit_logger: @audit_logger
+            )
+            if @shared_resources.install_metadata_manager(metadata_manager)
+              begin
+                metadata_manager.start
+              rescue StandardError
+                @shared_resources.clear_metadata_manager(metadata_manager)
+                raise
+              end
+            end
+          end
+
+          @schema_validator = SchemaValidator.new(@config.metadata_schema, @sql_runner)
           logger.debug('The kms_encryption plugin is ready to encrypt and decrypt column values')
         end
 
