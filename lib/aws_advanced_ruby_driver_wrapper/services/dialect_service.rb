@@ -14,6 +14,8 @@
 #  See the License for the specific language governing permissions and
 #  limitations under the License.
 
+require_relative '../db_dialects/aurora_db_cluster_group_mysql_dialect'
+require_relative '../db_dialects/aurora_db_cluster_group_pg_dialect'
 require_relative '../db_dialects/aurora_mysql_dialect'
 require_relative '../db_dialects/aurora_pg_dialect'
 require_relative '../db_dialects/dialect_codes'
@@ -52,11 +54,13 @@ module AwsAdvancedRubyDriverWrapper
         DialectCodes::AURORA_MYSQL => DbDialects::AuroraMysqlDialect,
         DialectCodes::GLOBAL_AURORA_MYSQL => DbDialects::GlobalMysqlDialect,
         DialectCodes::MULTI_AZ_MYSQL_CLUSTER => DbDialects::MultiAzClusterMysqlDialect,
+        DialectCodes::AURORA_DB_CLUSTER_GROUP_MYSQL => DbDialects::AuroraDbClusterGroupMysqlDialect,
         DialectCodes::PG => DbDialects::PgDialect,
         DialectCodes::RDS_PG => DbDialects::RdsPgDialect,
         DialectCodes::AURORA_PG => DbDialects::AuroraPgDialect,
         DialectCodes::GLOBAL_AURORA_PG => DbDialects::GlobalPgDialect,
         DialectCodes::MULTI_AZ_PG_CLUSTER => DbDialects::MultiAzClusterPgDialect,
+        DialectCodes::AURORA_DB_CLUSTER_GROUP_PG => DbDialects::AuroraDbClusterGroupPgDialect,
         DialectCodes::UNKNOWN => DbDialects::UnknownDialect
       }.freeze
 
@@ -268,6 +272,9 @@ module AwsAdvancedRubyDriverWrapper
         if rds_type == Utils::RdsUrlType::RDS_GLOBAL_WRITER_CLUSTER
           @can_update = false
           DialectCodes::GLOBAL_AURORA_MYSQL
+        elsif cluster_group_routing_endpoint?(rds_type)
+          @can_update = false
+          DialectCodes::AURORA_DB_CLUSTER_GROUP_MYSQL
         elsif rds_type.rds_cluster?
           @can_update = true
           DialectCodes::AURORA_MYSQL
@@ -287,6 +294,9 @@ module AwsAdvancedRubyDriverWrapper
         elsif rds_type == Utils::RdsUrlType::RDS_AURORA_LIMITLESS_DB_SHARD_GROUP
           @can_update = false
           DialectCodes::AURORA_PG
+        elsif cluster_group_routing_endpoint?(rds_type)
+          @can_update = false
+          DialectCodes::AURORA_DB_CLUSTER_GROUP_PG
         elsif rds_type.rds_cluster?
           @can_update = true
           DialectCodes::AURORA_PG
@@ -297,6 +307,12 @@ module AwsAdvancedRubyDriverWrapper
           @can_update = true
           DialectCodes::PG
         end
+      end
+
+      # The router forwards statements on a mapped database to a member cluster, so a probe would
+      # describe the member rather than the router: the dialect is final from the host alone.
+      def cluster_group_routing_endpoint?(rds_type)
+        [Utils::RdsUrlType::RDS_CLUSTER_GROUP_WRITER, Utils::RdsUrlType::RDS_CLUSTER_GROUP_READER].include?(rds_type)
       end
 
       def swap_host_list_provider
