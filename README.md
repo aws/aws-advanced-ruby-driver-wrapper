@@ -49,6 +49,18 @@ The plugin-based design ensures applications only load the functionality they ne
 
 The wrapper design allows developers to continue using their preferred Ruby drivers and existing ActiveRecord code while gaining service-specific enhancements. No application rewrites are required — you only change the adapter name in your database configuration.
 
+### Aurora DB Cluster Groups and Aurora Data Groups (preview)
+
+The wrapper recognizes the endpoints of [DB cluster groups for Aurora](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/databaseclustergroups.html) and [Aurora data groups](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-data-groups.html). Both features are in preview.
+
+Neither endpoint leads to a fixed set of database instances. A DB cluster group routing endpoint leads to an AWS-managed routing layer that sends each statement to the member cluster that holds the data. A data group endpoint follows its data group when the data group moves to another DB cluster.
+
+The topology-based plugins, `failover`, `gdb_failover`, `initial_connection`, `custom_endpoint` and `bg`, are not compatible with either endpoint. Set `wrapper_plugins` explicitly when you connect to one, because the default plugins are `failover` and `initial_connection`.
+
+The routing layer closes every connection 12 hours after it opens, and closes an idle connection after 30 minutes ([Managing connections](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/databaseclustergroups-connection-management.html)). ActiveRecord's default pool `idle_timeout` of 300 seconds already retires idle connections first. To retire connections before the 12-hour limit, set the pool's `max_age` on ActiveRecord 8.1, or use the Connection Lifetime plugin (`connection_lifetime`) on ActiveRecord 7.2 and 8.0, which have no `max_age`. IAM database authentication is not available yet at the routing endpoint, so the `iam`, `federated_auth` and `okta` plugins cannot sign in there. Use a password or `secrets_manager` instead ([IAM and API permissions](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/databaseclustergroups-iam.html)).
+
+See [Aurora Data Groups and DB Cluster Groups](#aurora-data-groups-and-db-cluster-groups) under Known Limitations for the ActiveRecord adapters.
+
 ## Installation
 
 Add this line to your application's Gemfile:
@@ -250,12 +262,9 @@ Support for Blue/Green deployments using the wrapper requires specific metadata 
 
 | Endpoint | Adapter | Supported | What to do |
 | --- | --- | --- | --- |
-| Data group | `aws_postgresql`, `aws_mysql2`, `aws_trilogy` | Yes | [Set `wrapper_plugins`](#set-wrapper_plugins). |
-| DB cluster group | `aws_mysql2`, `aws_trilogy` | Yes | [Set `wrapper_plugins`](#set-wrapper_plugins) and [a literal `sql_mode`](#set-a-literal-sql_mode-for-mysql). |
+| Data group | `aws_postgresql`, `aws_mysql2`, `aws_trilogy` | Yes | [Set `wrapper_plugins`](#aurora-db-cluster-groups-and-aurora-data-groups-preview). |
+| DB cluster group | `aws_mysql2`, `aws_trilogy` | Yes | [Set `wrapper_plugins`](#aurora-db-cluster-groups-and-aurora-data-groups-preview) and [a literal `sql_mode`](#set-a-literal-sql_mode-for-mysql). |
 | DB cluster group | `aws_postgresql` | No | Connect ActiveRecord to a DB cluster endpoint instead, or [use the wrapper without ActiveRecord](#use-the-postgresql-wrapper-without-activerecord). |
-
-##### Set `wrapper_plugins`
- Data group endpoints and DB cluster group endpoints are not compatible with topology-based plugins like the `failover`, `gdb_failover`, `initial_connection`, `custom_endpoint` and `bg` plugins at the moment. Since the default plugin list includes `failover` and `initial_connection`, when using these endpoints, explicitly set `wrapper_plugins` to the plugins you need.
 
 ##### Set a literal `sql_mode` for MySQL
 

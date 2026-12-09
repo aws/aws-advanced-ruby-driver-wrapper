@@ -1037,6 +1037,8 @@ production:
 
 Limits how long the wrapper uses one database connection. Once a connection has been open for `connection_lifetime_sec`, the plugin either replaces it with a new connection to the configured host (`reconnect`) or closes it (`close`). The age is checked only when the application makes a call that reaches the database; there is no background timer, and an idle connection is untouched until it is used again.
 
+- **Main use case:** Aurora DB cluster group routing endpoints, which close every connection 12 hours after it opens (§12.6).
+- **Prefer the pool's `max_age` on ActiveRecord 8.1.** The plugin gives every connection the same lifetime without jitter, so connections opened together expire together, while ActiveRecord applies `pool_jitter` to `max_age`. ActiveRecord 7.2 and 8.0 have no `max_age`.
 - **Compatible with:** every database type, endpoint type, driver, and plugin. It always runs first in the chain (weight 50).
 - The lifetime starts when the connection is opened, including connections that failover opens. A connection that becomes current without being opened through the plugin chain starts when this plugin first sees it.
 - A connection is expired when its age is **equal to or greater than** `connection_lifetime_sec`.
@@ -1387,6 +1389,8 @@ Legend: ✅ compatible · ❌ not compatible · blank = no constraint recorded.
 7. Requires the RDS endpoint information the plugin needs to identify the deployment.
 8. 1.1.0+ Also set `iam_region` (§5.9).
 
+Aurora DB cluster group routing endpoints and Aurora data group endpoints (preview) are not covered by the matrix above. See §12.6.
+
 Endpoint patterns:
 
 | Endpoint                                      | Pattern                                                  |
@@ -1398,6 +1402,9 @@ Endpoint patterns:
 | Instance (Aurora / RDS)                       | `<instance>.<XYZ>.<region>.rds.amazonaws.com`            |
 | RDS Proxy                                     | `<proxy>.proxy-<XYZ>.<region>.rds.amazonaws.com`         |
 | Limitless shard group                         | `<sg>.shardgrp-<XYZ>.<region>.rds.amazonaws.com`         |
+| Aurora DB cluster group routing (preview, §12.6) | `<cluster-group>.rw-<XYZ>.db-cluster-group.<region>.rds.amazonaws.com` |
+| Aurora data group writer (preview, §12.6)     | `<data-group-endpoint>.<XYZ>.data-group.<region>.rds.amazonaws.com` |
+| Aurora data group reader (preview, §12.6)     | `<data-group-endpoint>.ro-<XYZ>.data-group.<region>.rds.amazonaws.com` |
 
 ### 10.4 Important pairings
 
@@ -1473,6 +1480,20 @@ Same plugin set as Aurora (`failover,initial_connection`, plus auth if needed). 
 ### 12.5 RDS Proxy
 
 See §3.11. No `failover` (raises an error) and no `initial_connection`. Auth plugins and `bg` work. For `bg` behind a proxy, AWS requires the blue cluster to be registered with the proxy before the Blue/Green Deployment is created, and doesn't support RDS Proxy with Blue/Green on Aurora Global Databases ([Blue/Green limitations](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/blue-green-deployments-considerations.html)).
+
+### 12.6 Aurora DB cluster groups and Aurora data groups (preview)
+
+Neither endpoint leads to a fixed set of database instances. A DB cluster group routing endpoint leads to an AWS-managed routing layer that sends each statement to the member cluster that holds the data. A data group endpoint follows its data group when the data group moves to another DB cluster.
+
+- **No topology plugins.** Don't include `failover`, `gdb_failover`, `initial_connection`, `custom_endpoint` or `bg`. The default plugin list is topology-based, so set `wrapper_plugins` explicitly, to `""` or to an auth plugin.
+- **Routing endpoint auth:** IAM database authentication is not available yet, so `iam`, `federated_auth` and `okta` cannot sign in. Router users sign in with a password, so use a static password or `secrets_manager`. To use IAM, connect directly to a member cluster.
+- **Routing endpoint connection age:** the routing layer closes every connection 12 hours after it opens, and closes a connection after 30 minutes without traffic. AWS recommends retiring connections well before 12 hours, for example after 30 minutes. ActiveRecord's default `idle_timeout` (300 seconds) already covers the idle close. For the 12-hour limit, set the pool's `max_age` on ActiveRecord 8.1, or use `connection_lifetime` (§5.10) on ActiveRecord 7.2 and 8.0 or for connections held outside a pool.
+- **Data group endpoint auth:** the wrapper parses the AWS region from the host name, so `iam`, `federated_auth` and `okta` need no `iam_region`.
+- **Data group moves** end every open session in the data group's databases. Reconnect through the data group endpoint.
+- **Failover within one member cluster:** connect to that member cluster's own endpoints instead.
+- **Active Record adapters:** see the README's Known Limitations for the `sql_mode` and `pg_type` setup statements that a DB cluster group routing endpoint rejects.
+
+AWS references: [Managing connections](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/databaseclustergroups-connection-management.html), [IAM and API permissions](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/databaseclustergroups-iam.html), [Moving a data group](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-data-groups-moving.html).
 
 ---
 
@@ -1712,6 +1733,8 @@ Where do credentials come from?
 ```
 
 Pick **one**; they are mutually exclusive. Community databases support none of them.
+
+At an Aurora DB cluster group routing endpoint, `iam`, `federated_auth` and `okta` cannot sign in, so use a password or `secrets_manager` (§12.6).
 
 ### 16.4 Choosing `initial_connection`
 
