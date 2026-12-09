@@ -1266,6 +1266,8 @@ The dialect tells the wrapper how to query topology and identify roles.
 
 An unknown code raises `Unknown dialect code: <code>`.
 
+> **Aurora with an authentication plugin only (`iam`, `secrets_manager`, `federated_auth`, `okta`) and no topology-needing plugin:** use `wrapper_dialect: rds-pg` or `rds-mysql`. The `aurora-*` dialects start a topology monitor (a background thread with its own database connection) even when no loaded plugin reads topology. `rds-pg`/`rds-mysql` skip the monitor, so each process uses only the connections it needs. This stays monitor-free through 1.x. If you later add a topology-needing plugin — `failover`, `gdb_failover`, `initial_connection`, or `bg` — switch back to `aurora-pg`/`aurora-mysql`.
+
 ### 8.2 Auto-detection
 
 When `wrapper_dialect` is unset, the wrapper guesses from the host (global writer endpoint → `global-aurora-*`; DB cluster group routing endpoint (`.rw-` or `.ro-` under `.db-cluster-group.`) → `aurora-db-cluster-group-*`; cluster endpoint → `aurora-*`; other RDS hosts → `rds-*`; anything else → `pg` / `mysql`), then on the first connection queries the database to refine the guess (for example from `aurora-pg` to `global-aurora-pg` or `multi-az-pg-cluster`). The result is cached per endpoint for 24 hours, then detected again on the next connection, so a long-running process picks up an endpoint whose deployment type changed (for example a cluster later added to a Global Database). A DB cluster group routing endpoint is never probed, because the router forwards each statement on a mapped database to a member cluster, so the probe would describe the member rather than the router; the dialect is final from the host alone and the host list stays the routing endpoint.
@@ -1629,6 +1631,7 @@ All under `AwsAdvancedRubyDriverWrapper::Errors`, subclasses of `AwsError`:
 | `db:drop` / `db:test:prepare` fails with `database "<name>" is being accessed by other users`, `db:prepare` fails instead of creating the database, or failover never finds the new writer in forked workers | Known `1.0.0` issues                                                                                                                                         | Upgrade to `1.0.1+` (§13.7)                                                                                                                                             |
 | [Unreleased] Puma graceful shutdown stops working; Shoryuken exits immediately on `SIGTERM` instead of draining in-flight SQS messages; a container task (ECS) stopped by `SIGTERM` exits `0` instead of a non-zero status | On `1.1.0` and earlier, requiring the gem replaces the process's `TERM` and `INT` handlers                                                                   | Upgrade to `[Unreleased]` (§13.7)                                                                                                                                       |
 | Blue/Green switchover not handled                                                                                                                                                                            | Unsupported deployment (Multi-AZ DB cluster, Global), CNAME host, engine below the minimum version, or `rds_tools` missing on RDS PostgreSQL                 | See §5.7                                                                                                                                                                |
+| Unexpected extra database connection and monitor thread on Aurora with an authentication plugin only (`iam`, `secrets_manager`, `federated_auth`, `okta`) and no topology-needing plugin                                                                                   | The `aurora-mysql`/`aurora-pg` dialect starts a topology monitor even when no plugin reads topology                                                           | Set `wrapper_dialect: rds-mysql` / `rds-pg`; stays monitor-free through 1.x. Switch to `aurora-*` if you later add a topology-needing plugin (`failover`, `gdb_failover`, `initial_connection`, `bg`) (§8.1, §16.5) |
 
 ### 14.4 Shutdown
 
@@ -1753,6 +1756,9 @@ What is the host?
 ```
 Do you know the deployment type?
 ├─ Yes → set `wrapper_dialect` explicitly (§8.1); always for Global Database
+│         Special case: Aurora MySQL/PostgreSQL with an auth plugin only (`iam`, `secrets_manager`, `federated_auth`, `okta`) and no topology-needing plugin (`failover`, `gdb_failover`, `initial_connection`, `bg`) now or planned?
+│         └─ Yes → `wrapper_dialect: rds-mysql` / `rds-pg` to skip the topology monitor
+│                   (monitor-free through 1.x; switch to aurora-* if you later add a topology-needing plugin)
 └─ No → leave it unset; the wrapper detects and refines it on first connection
 ```
 
