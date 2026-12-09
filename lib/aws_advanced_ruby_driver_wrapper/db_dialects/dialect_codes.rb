@@ -23,6 +23,8 @@ module AwsAdvancedRubyDriverWrapper
     MYSQL = 'mysql'
     # https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/multi-az-db-clusters-concepts.html
     MULTI_AZ_MYSQL_CLUSTER = 'multi-az-mysql-cluster'
+    # https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/databaseclustergroups-connection-management.html
+    AURORA_DB_CLUSTER_GROUP_MYSQL = 'aurora-db-cluster-group-mysql'
 
     # PostgreSQL variants
     GLOBAL_AURORA_PG = 'global-aurora-pg'
@@ -30,6 +32,8 @@ module AwsAdvancedRubyDriverWrapper
     RDS_PG = 'rds-pg'
     # https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/multi-az-db-clusters-concepts.html
     MULTI_AZ_PG_CLUSTER = 'multi-az-pg-cluster'
+    # https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/databaseclustergroups-connection-management.html
+    AURORA_DB_CLUSTER_GROUP_PG = 'aurora-db-cluster-group-pg'
     PG = 'pg'
 
     UNKNOWN = 'unknown'
