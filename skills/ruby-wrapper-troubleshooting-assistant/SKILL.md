@@ -375,7 +375,8 @@ Raising `failover_timeout_sec` doesn't help any of these unless the cluster itse
 - **Thread count grows with the number of clusters or `cluster_id` values** - each `cluster_id` has its own monitor threads. One `cluster_id` per cluster.
 - **Topology query load** - the monitor refreshes every `cluster_topology_refresh_rate_sec` (default `5.0`), faster (`0.1`) for about 30 seconds around a writer change. That's per `cluster_id` per process, not per connection.
 - **A regression after upgrading the gem** - escalate with before/after numbers (§7).
-- **Shutdown** - the gem installs an `at_exit` hook (and `TERM`/`INT` traps that call `exit`) that stops monitors and clears caches. A script that hangs at exit for a few seconds is waiting for monitor threads to finish; call `AwsAdvancedRubyDriverWrapper.shutdown` explicitly for deterministic teardown.
+- **Shutdown** - the gem installs an `at_exit` hook that stops monitors and clears caches. The gem does not install `TERM`/`INT` signal handlers; Ruby's default handlers invoke `at_exit`, so shutdown happens automatically on INT/TERM without overriding the application's own handlers. A script that hangs at exit for a few seconds is waiting for monitor threads to finish; call `AwsAdvancedRubyDriverWrapper.shutdown` explicitly for deterministic teardown.
+- **[Unreleased] Puma graceful shutdown broken; Shoryuken exits immediately on `SIGTERM` instead of draining in-flight SQS messages; a container task (e.g. ECS) stopped by `SIGTERM` exits `0` instead of a non-zero status** - on `1.1.0` and earlier, requiring the gem replaces the process's `TERM` and `INT` handlers. Shoryuken is especially affected because it installs its handlers before loading Rails (and therefore before the gem is required), so the wrapper's handler silently overwrites Shoryuken's. Upgrade to `[Unreleased]`.
 
 ### 4.9 Telemetry (OpenTelemetry, 1.1.0+)
 
