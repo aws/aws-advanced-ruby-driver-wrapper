@@ -141,7 +141,10 @@ module AwsAdvancedRubyDriverWrapper
 
           fingerprint = Utils::SamlUtils.principal_fingerprint(
             PropertyDefinition::IAM_ROLE_ARN.get(saml_props),
-            PropertyDefinition::IAM_IDP_ARN.get(saml_props)
+            PropertyDefinition::IAM_IDP_ARN.get(saml_props),
+            PropertyDefinition::IDP_ENDPOINT.get(saml_props),
+            idp_username,
+            idp_password
           )
           cache_key = Utils::IamAuthUtils.cache_key(region, host, port, db_user, fingerprint)
           entry = @service_container.storage_service.get(IAM_TOKEN_CACHE_NAME, cache_key)
