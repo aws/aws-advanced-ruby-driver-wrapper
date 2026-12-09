@@ -581,4 +581,58 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Monitoring::ClusterTopologyMonitor 
       end
     end
   end
+
+  describe '#attempt_host_connection' do
+    let(:login_error) { StandardError.new('password authentication failed for user') }
+
+    context 'when internal_connect raises a login error' do
+      before do
+        allow(plugin_manager).to receive(:internal_connect).and_raise(login_error)
+        allow(monitor).to receive(:sleep)
+      end
+
+      it 'returns nil instead of re-raising' do
+        result = monitor.send(:attempt_host_connection, writer_host, 0)
+        expect(result).to be_nil
+      end
+
+      it 'applies backoff sleep before returning' do
+        monitor.send(:attempt_host_connection, writer_host, 0)
+        expect(monitor).to have_received(:sleep).once
+      end
+    end
+  end
+
+  describe '#check_new_hosts_for_instance_monitors' do
+    before { monitor.instance_variable_set(:@latest_topology, [writer_host, reader_host]) }
+
+    context 'when a host has a dead monitor thread' do
+      let(:dead_thread) { instance_double(Thread, alive?: false) }
+
+      before do
+        allow(monitor).to receive(:instance_monitor)
+        monitor.instance_variable_get(:@instance_monitors)[writer_host.host] = dead_thread
+      end
+
+      it 'replaces the dead entry with a new monitor thread' do
+        monitor.send(:check_new_hosts_for_instance_monitors)
+        new_thread = monitor.instance_variable_get(:@instance_monitors)[writer_host.host]
+        expect(new_thread).not_to eq(dead_thread)
+        expect(new_thread).to be_a(Thread)
+      end
+    end
+
+    context 'when a host has an alive monitor thread' do
+      let(:alive_thread) { instance_double(Thread, alive?: true) }
+
+      before do
+        monitor.instance_variable_get(:@instance_monitors)[writer_host.host] = alive_thread
+      end
+
+      it 'does not replace the alive thread' do
+        monitor.send(:check_new_hosts_for_instance_monitors)
+        expect(monitor.instance_variable_get(:@instance_monitors)[writer_host.host]).to eq(alive_thread)
+      end
+    end
+  end
 end
