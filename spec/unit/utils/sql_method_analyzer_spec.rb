@@ -302,6 +302,49 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Utils::SqlMethodAnalyzer do
       end
     end
 
+    context 'multibyte characters' do
+      it 'keeps multibyte characters in literals intact and returns UTF-8' do
+        result = analyzer.strip_comments("SELECT '日本語 -- 文字' /* コメント */ FROM テーブル -- 説明\n")
+        expect(result.encoding).to eq(Encoding::UTF_8)
+        expect(result).to be_valid_encoding
+        expect(result.squeeze(' ').strip).to eq("SELECT '日本語 -- 文字' FROM テーブル")
+      end
+
+      it 'keeps multibyte characters in a dollar-quoted body intact' do
+        result = analyzer.strip_comments('SELECT $tag$ 日本語 -- 文字 $tag$ /* コメント */')
+        expect(result.strip).to eq('SELECT $tag$ 日本語 -- 文字 $tag$')
+      end
+
+      it 'strips a nested block comment holding multibyte characters' do
+        result = analyzer.strip_comments('SELECT /* 日本 /* 語 */ 文字 */ 1')
+        expect(result.squeeze(' ')).to eq('SELECT 1')
+      end
+
+      it 'keeps a multibyte character after a backslash escape intact' do
+        result = analyzer.strip_comments("SELECT 'a\\é -- x' -- comment", mysql_backslash_escapes: true)
+        expect(result).to be_valid_encoding
+        expect(result.strip).to eq("SELECT 'a\\é -- x'")
+      end
+
+      it 'reads Shift_JIS SQL by its characters, not its bytes' do
+        # The second byte of 表 in Shift_JIS is 0x5C, a backslash, which must not escape the closing quote.
+        sql = "SELECT '表' -- comment\n".encode(Encoding::Shift_JIS)
+        result = analyzer.strip_comments(sql, mysql_backslash_escapes: true)
+        expect(result.encoding).to eq(Encoding::UTF_8)
+        expect(result.strip).to eq("SELECT '表'")
+      end
+
+      it 'scans a long statement with non-ASCII text' do
+        sql = "UPDATE t SET body = '#{'日本語のテキスト<p>' * 30_000}' WHERE id = 1"
+        started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        effect = analyzer.transaction_effect(EXEC, [sql], autocommit: true, autocommit_before: true)
+        elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
+
+        expect(effect.opens_transaction).to be(false)
+        expect(elapsed).to be < 2
+      end
+    end
+
     context 'mysql_backslash_escapes threading through transaction_effect' do
       def effect(sql)
         analyzer.transaction_effect(EXEC, [sql], autocommit: false, autocommit_before: false, mysql_backslash_escapes: true)

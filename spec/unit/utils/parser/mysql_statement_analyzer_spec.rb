@@ -798,4 +798,100 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Utils::Parser::MysqlStatementAnalyz
       expect(result.write_columns_complete).to be(false)
     end
   end
+
+  describe '.analyze with multibyte characters' do
+    it 'binds placeholders around multibyte literals to the right columns' do
+      result = subject.analyze("INSERT INTO users (note, ssn) VALUES ('日本語の, ?テキスト', ?)")
+
+      expect(result.write_columns.map { |c| [c.column_name, c.parameter_index] }).to eq([['ssn', 1]])
+    end
+
+    it 'returns non-ASCII quoted names as UTF-8' do
+      result = subject.analyze('UPDATE `ユーザー` SET `番号` = ? WHERE `名前` = ?')
+
+      expect(result.tables).to eq(['ユーザー'])
+      expect(result.write_columns.map(&:column_name)).to eq(['番号'])
+      expect(result.where_columns.map(&:column_name)).to eq(['名前'])
+      names = result.tables + (result.write_columns + result.where_columns).map(&:column_name)
+      expect(names.map(&:encoding).uniq).to eq([Encoding::UTF_8])
+    end
+
+    it 'does not read a keyword written straight before a multibyte name as a keyword' do
+      # MySQL reads FOR UPDATE名前 as FOR followed by the name UPDATE名前.
+      expect(subject.analyze('SELECT a FROM t FOR UPDATE名前').for_update).to be(false)
+      expect(subject.analyze('SELECT a FROM t FOR UPDATE 名前').for_update).to be(true)
+    end
+
+    it 'does not read -- followed by a C1 control character as a comment' do
+      # MySQL reads 1 --\u0085 as 1 minus minus a name that starts with U+0085.
+      result = subject.analyze("INSERT INTO users (n, ssn) VALUES (1 --\u0085, ?)")
+
+      expect(result.write_columns.map { |c| [c.column_name, c.parameter_index] }).to eq([['ssn', 1]])
+    end
+
+    it 'reads Shift_JIS SQL by its characters, not its bytes' do
+      # The second byte of 表 in Shift_JIS is 0x5C, a backslash, which must not escape the closing quote.
+      sql = "INSERT INTO users (note, ssn) VALUES ('表', ?)".encode(Encoding::Shift_JIS)
+
+      expect(subject.analyze(sql).write_columns.map { |c| [c.column_name, c.parameter_index] }).to eq([['ssn', 1]])
+    end
+
+    it 'analyzes a long statement with non-ASCII text' do
+      sql = "INSERT INTO users (note, ssn) VALUES ('#{'日本語のテキスト<p>' * 30_000}', ?)"
+      started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      result = subject.analyze(sql)
+      elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
+
+      expect(result.write_columns.map(&:column_name)).to eq(['ssn'])
+      expect(elapsed).to be < 2
+    end
+  end
+
+  describe '.analyze of long lists' do
+    def timed
+      started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      result = yield
+      [result, Process.clock_gettime(Process::CLOCK_MONOTONIC) - started]
+    end
+
+    it 'reads a long multi-row INSERT' do
+      rows = 20_000
+      sql = "INSERT INTO t (a, b) VALUES #{Array.new(rows, "(?, 'x')").join(', ')}"
+      result, elapsed = timed { subject.analyze(sql) }
+
+      expect(result.write_columns.size).to eq(rows)
+      expect(result.write_columns.last.parameter_index).to eq(rows)
+      expect(elapsed).to be < 2
+    end
+
+    it 'reads a long WITH list' do
+      ctes = Array.new(20_000) { |i| "c#{i} AS (SELECT ?)" }.join(', ')
+      result, elapsed = timed { subject.analyze("WITH #{ctes} INSERT INTO t (a) VALUES (?)") }
+
+      expect(result.write_columns.map(&:parameter_index)).to eq([20_001])
+      expect(elapsed).to be < 2
+    end
+
+    it 'numbers the parameters of a long WHERE clause' do
+      predicates = Array.new(20_000) { |i| i.even? ? "c#{i} = ?" : "c#{i} BETWEEN ? AND ?" }.join(' AND ')
+      result, elapsed = timed { subject.analyze("SELECT * FROM t WHERE #{predicates}") }
+
+      expect(result.where_columns.size).to eq(30_000)
+      expect(result.where_columns.last.parameter_index).to eq(30_000)
+      expect(elapsed).to be < 2
+    end
+
+    it 'reads nothing of a value list with a literal that never closes after its rows' do
+      result = subject.analyze("INSERT INTO t (a) VALUES (?) ON DUPLICATE KEY UPDATE a = 'x")
+
+      expect(result.write_columns).to be_empty
+      expect(result.write_columns_complete).to be(false)
+    end
+  end
+
+  it 'analyzes SQL with invalid UTF-8 without raising' do
+    result = subject.analyze("INSERT INTO t (n, a) VALUES ('\xFF', ?)")
+
+    expect(result.write_columns.map { |c| [c.column_name, c.parameter_index] }).to eq([['a', 1]])
+  end
 end
