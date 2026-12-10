@@ -266,4 +266,48 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Utils::Parser::EncryptionAnnotation
       expect(subject.annotations?('')).to be false
     end
   end
+
+  describe '.parse_annotations with multibyte characters' do
+    it 'skips a ? inside a multibyte literal when finding the annotated placeholder' do
+      sql = "INSERT INTO users (note, ssn) VALUES ('日本語?', /*@encrypt:users.ssn*/ ?)"
+      result = subject.parse_annotations(sql)
+
+      expect(result).to eq({ 1 => 'users.ssn' })
+      expect(result[1].encoding).to eq(Encoding::UTF_8)
+    end
+
+    it 'parses a long statement with non-ASCII text' do
+      sql = "INSERT INTO users (note, ssn) VALUES ('#{'日本語のテキスト<p>' * 30_000}', /*@encrypt:users.ssn*/ ?)"
+      started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      result = subject.parse_annotations(sql)
+      elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
+
+      expect(result).to eq({ 1 => 'users.ssn' })
+      expect(elapsed).to be < 2
+    end
+
+    it 'maps a statement with an annotation on every placeholder' do
+      count = 80_000
+      sql = "INSERT INTO t (c) VALUES #{Array.new(count, '(/*@encrypt:t.c*/ ?)').join(', ')}"
+      started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      result = subject.parse_annotations(sql)
+      elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
+
+      expect(result.size).to eq(count)
+      expect(result[count]).to eq('t.c')
+      expect(elapsed).to be < 2
+    end
+  end
+
+  describe 'SQL with invalid UTF-8' do
+    let(:sql) { "INSERT INTO t (n, a) VALUES ('\xFF', /*@encrypt:t.a*/ ?)" }
+
+    it 'parses annotations without raising' do
+      expect(subject.parse_annotations(sql)).to eq({ 1 => 't.a' })
+    end
+
+    it 'strips annotations without raising' do
+      expect(subject.strip_annotations(sql)).to eq("INSERT INTO t (n, a) VALUES ('�', ?)")
+    end
+  end
 end

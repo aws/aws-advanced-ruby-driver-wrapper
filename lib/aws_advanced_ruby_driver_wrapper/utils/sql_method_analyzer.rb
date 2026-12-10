@@ -101,8 +101,23 @@ module AwsAdvancedRubyDriverWrapper
       # Postgres nested block comments (/* /* */ */) are handled correctly.
       # Pass mysql_backslash_escapes: true to honour \ as an escape inside quoted strings.
       # Each comment is replaced by a single space to avoid merging adjacent tokens.
+      #
+      # The SQL is read as UTF-8 (see SqlEncoding.inspectable) and scanned as bytes. Every character the
+      # scan looks for is ASCII, and in UTF-8 every byte of a multibyte character is 0x80 or above, so
+      # scanning bytes finds the same quotes and comment markers and never cuts a character in two.
+      # That does not hold for other encodings, such as Shift_JIS, where the second byte of a character
+      # can be a backslash, so the SQL is converted first.
+      #
+      # @return [String] the SQL without its comments, as UTF-8 or, when it is ASCII-only, in the
+      #   ASCII-compatible encoding it came in
       def strip_comments(sql, mysql_backslash_escapes: false)
-        result = +''
+        sql = SqlEncoding.inspectable(sql)
+        strip_comments_from_bytes(sql.b, mysql_backslash_escapes).force_encoding(sql.encoding)
+      end
+
+      # The scan behind {strip_comments}, over a binary copy of UTF-8 SQL.
+      def strip_comments_from_bytes(sql, mysql_backslash_escapes)
+        result = +''.b
         i = 0
         len = sql.length
         while i < len
@@ -136,6 +151,7 @@ module AwsAdvancedRubyDriverWrapper
         end
         result
       end
+      private_class_method :strip_comments_from_bytes
 
       def skip_block_comment(sql, start)
         depth = 1
