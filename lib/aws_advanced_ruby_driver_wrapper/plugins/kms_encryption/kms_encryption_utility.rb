@@ -80,6 +80,10 @@ module AwsAdvancedRubyDriverWrapper
           def release
             @lock.synchronize { (@ref_count -= 1) <= 0 }
           end
+
+          def ref_count
+            @lock.synchronize { @ref_count }
+          end
         end
 
         # MetadataManager shared across connections to the same database target with the same
@@ -99,6 +103,10 @@ module AwsAdvancedRubyDriverWrapper
 
           def release
             @lock.synchronize { (@ref_count -= 1) <= 0 }
+          end
+
+          def ref_count
+            @lock.synchronize { @ref_count }
           end
 
           def metadata_manager
@@ -135,7 +143,7 @@ module AwsAdvancedRubyDriverWrapper
               if entry
                 entry.retain
                 AwsAdvancedRubyDriverWrapper.logger.debug do
-                  "Reusing shared #{PLUGIN_NAME} resources (ref_count now #{entry.instance_variable_get(:@ref_count)})"
+                  "Reusing shared #{PLUGIN_NAME} resources (ref_count now #{entry.ref_count})"
                 end
               else
                 entry = SharedResources.new(config)
@@ -160,7 +168,7 @@ module AwsAdvancedRubyDriverWrapper
               if entry
                 entry.retain
                 AwsAdvancedRubyDriverWrapper.logger.debug do
-                  "Reusing shared #{PLUGIN_NAME} metadata manager (ref_count now #{entry.instance_variable_get(:@ref_count)})"
+                  "Reusing shared #{PLUGIN_NAME} metadata manager (ref_count now #{entry.ref_count})"
                 end
               else
                 entry = SharedMetadata.new
@@ -186,6 +194,7 @@ module AwsAdvancedRubyDriverWrapper
             @shared_registry = {}
             @metadata_registry_lock = Mutex.new
             @metadata_registry = {}
+            @metadata_cache_warning_logged = false
           end
 
           # Resets the class-level shared registries. For use in test after-blocks only.
@@ -224,18 +233,23 @@ module AwsAdvancedRubyDriverWrapper
 
           @audit_logger = AuditLogger.new(@config.audit_logging_enabled)
           @shared_resources = self.class.acquire_shared(@config)
-
-          conn_service = service_container.connection_service
-          host_info = conn_service.current_host_info
-          driver_props = conn_service.driver_props
-          @metadata_key = [
-            @config,
-            host_info&.host,
-            host_info&.port,
-            driver_props[:dbname] || driver_props[:database],
-            driver_props[:user] || driver_props[:username]
-          ].freeze
-          @shared_metadata = self.class.acquire_shared_metadata(@metadata_key)
+          begin
+            conn_service = service_container.connection_service
+            host_info = conn_service.current_host_info
+            driver_props = conn_service.driver_props
+            dialect = service_container.dialect_service.driver_dialect
+            @metadata_key = [
+              @config,
+              host_info&.host,
+              host_info&.port,
+              driver_props[dialect.database_property_key] || driver_props[:database],
+              driver_props[dialect.user_property_key] || driver_props[:username]
+            ].freeze
+            @shared_metadata = self.class.acquire_shared_metadata(@metadata_key)
+          rescue StandardError
+            self.class.release_shared(@config, @shared_resources)
+            raise
+          end
 
           logger.debug do
             "Loaded the kms_encryption configuration: region=#{@config.kms_region}, " \
@@ -296,7 +310,10 @@ module AwsAdvancedRubyDriverWrapper
         def validate_schema
           ensure_initialized
           validator = @lock.synchronize { @schema_validator }
-          @shared_metadata.metadata_manager.with_connection(operation: 'VALIDATE_SCHEMA') { |connection| validator.validate(connection) }
+          mm = @shared_metadata.metadata_manager
+          raise Errors::EncryptionPluginError, 'The kms_encryption plugin is not initialized' if mm.nil?
+
+          mm.with_connection(operation: 'VALIDATE_SCHEMA') { |connection| validator.validate(connection) }
         end
 
         # The KMS client, created on first use.
@@ -380,7 +397,8 @@ module AwsAdvancedRubyDriverWrapper
             audit_logger: @audit_logger
           )
 
-          if @shared_metadata.metadata_manager.nil?
+          existing_manager = @shared_metadata.metadata_manager
+          if existing_manager.nil?
             metadata_manager = MetadataManager.new(
               service_container: @service_container,
               sql_runner: @sql_runner,
@@ -395,6 +413,13 @@ module AwsAdvancedRubyDriverWrapper
                 raise
               end
             end
+            # Whether we won or lost the CAS, the manager was freshly started — start already
+            # refreshed the cache, so no additional refresh is needed.
+          else
+            # Manager was started by a previous connection. Refresh so this connection sees
+            # key_storage.master_key_arn as it stands now (e.g. after a key rotation).
+            # Skipped when caching is disabled: every individual lookup already goes to the DB.
+            existing_manager.refresh if @config.metadata_cache_enabled
           end
 
           @schema_validator = SchemaValidator.new(@config.metadata_schema, @sql_runner)

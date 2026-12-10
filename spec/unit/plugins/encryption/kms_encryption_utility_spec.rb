@@ -55,7 +55,7 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::Encryption::KmsEncryptionU
     props[:encryption_data_key_cache_enabled] = false
     props
   end
-  let(:metadata_manager) { instance_double(encryption::MetadataManager, start: nil, shutdown: nil) }
+  let(:metadata_manager) { instance_double(encryption::MetadataManager, start: nil, shutdown: nil, refresh: nil) }
   let(:cache_double) { instance_double(encryption::DataKeyCache, shutdown: nil) }
   let(:props2) do
     p = Concurrent::Map.new
@@ -187,7 +187,7 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::Encryption::KmsEncryptionU
     end
 
     it 'loads the kms_encryption metadata' do
-      metadata_manager = instance_double(encryption::MetadataManager, start: nil, shutdown: nil)
+      metadata_manager = instance_double(encryption::MetadataManager, start: nil, shutdown: nil, refresh: nil)
       allow(encryption::MetadataManager).to receive(:new).and_return(metadata_manager)
 
       utility.ensure_initialized
@@ -221,7 +221,7 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::Encryption::KmsEncryptionU
     end
 
     it 'reports a metadata load that failed' do
-      metadata_manager = instance_double(encryption::MetadataManager, shutdown: nil)
+      metadata_manager = instance_double(encryption::MetadataManager, shutdown: nil, refresh: nil)
       allow(metadata_manager).to receive(:start)
         .and_raise(AwsAdvancedRubyDriverWrapper::Errors::MetadataError.load_failed('relation does not exist'))
       allow(encryption::MetadataManager).to receive(:new).and_return(metadata_manager)

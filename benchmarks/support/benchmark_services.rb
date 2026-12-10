@@ -58,6 +58,14 @@ module AwsAdvancedRubyDriverWrapper
         def executable_comment_version(_connection)
           nil
         end
+
+        def database_property_key
+          :database
+        end
+
+        def user_property_key
+          :user
+        end
       end
 
       # Reports every connection as a writer, so the failover plugin's writer-cluster verification
