@@ -667,4 +667,33 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Services::DialectService do
       end
     end
   end
+
+  describe 'DB cluster group routing endpoints' do
+    let(:writer) { 'group-1.rw-xyz.db-cluster-group.us-east-2.rds.amazonaws.com' }
+    let(:reader) { 'group-1.ro-xyz.db-cluster-group.us-east-2.rds.amazonaws.com' }
+
+    {
+      postgresql: AwsAdvancedRubyDriverWrapper::DbDialects::AuroraDbClusterGroupPgDialect,
+      mysql2: AwsAdvancedRubyDriverWrapper::DbDialects::AuroraDbClusterGroupMysqlDialect,
+      trilogy: AwsAdvancedRubyDriverWrapper::DbDialects::AuroraDbClusterGroupMysqlDialect
+    }.each do |driver, expected_dialect|
+      it "returns #{expected_dialect.name.split('::').last} for the #{driver} writer and reader endpoints" do
+        [writer, reader].each do |host|
+          service = build_service(driver, host: host)
+          expect(service.db_dialect).to be_a(expected_dialect)
+          expect(service.dialect_final?).to be true
+          expect(service.db_dialect.dialect_update_candidates).to be_empty
+        end
+      end
+    end
+
+    it 'does not query the server to refine the dialect' do
+      connection = instance_double('PG::Connection')
+      allow(connection).to receive(:exec)
+      service = build_service_with_container(:postgresql, host: writer)
+
+      expect(service.update_dialect(connection)).to be_a(AwsAdvancedRubyDriverWrapper::DbDialects::AuroraDbClusterGroupPgDialect)
+      expect(connection).not_to have_received(:exec)
+    end
+  end
 end

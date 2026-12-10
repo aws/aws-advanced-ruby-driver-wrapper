@@ -55,7 +55,10 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::FederatedAuth::BaseSamlAut
   SAML_PRINCIPAL_FINGERPRINT =
     AwsAdvancedRubyDriverWrapper::Utils::SamlUtils.principal_fingerprint(
       'arn:aws:iam::123456789012:role/example_iam_role',
-      'arn:aws:iam::123456789012:saml-provider/example'
+      'arn:aws:iam::123456789012:saml-provider/example',
+      'idp.example.com',
+      nil,
+      nil
     )
 
   SAML_PG_CACHE_KEY = "us-east-2:#{SAML_PG_HOST}:#{SAML_DEFAULT_PG_PORT}:#{SAML_DB_USER}:#{SAML_PRINCIPAL_FINGERPRINT}".freeze
@@ -83,7 +86,7 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::FederatedAuth::BaseSamlAut
   def base_wrapper_props
     {
       db_user: SAML_DB_USER,
-      idp_endpoint: 'ec2amaz-ab3cdef.example.com',
+      idp_endpoint: 'idp.example.com',
       iam_role_arn: 'arn:aws:iam::123456789012:role/example_iam_role',
       iam_idp_arn: 'arn:aws:iam::123456789012:saml-provider/example',
       iam_region: 'us-east-2'
@@ -460,6 +463,54 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::FederatedAuth::BaseSamlAut
       connect_and_capture(plugin: build_plugin, host_info: pg_host_info)
 
       expect(captured_key).not_to include('AKIDVISIBLE')
+    end
+
+    context 'when idp_endpoint differs' do
+      it 'produces a different cache key' do
+        key_a = nil
+        key_b = nil
+        plugin_a = build_plugin(idp_endpoint: 'ep-a.example.com')
+        plugin_b = build_plugin(idp_endpoint: 'ep-b.example.com')
+        allow(mock_storage_service).to receive(:set) { |_name, key, _v| key_a = key }
+        connect_and_capture(plugin: plugin_a, host_info: pg_host_info)
+        allow(mock_storage_service).to receive(:set) { |_name, key, _v| key_b = key }
+        connect_and_capture(plugin: plugin_b, host_info: pg_host_info)
+        expect(key_a).not_to eq(key_b)
+      end
+    end
+
+    context 'when idp_username differs' do
+      it 'produces a different cache key' do
+        key_a = nil
+        key_b = nil
+        plugin_a = build_plugin(idp_username: 'userA')
+        plugin_b = build_plugin(idp_username: 'userB')
+        allow(mock_storage_service).to receive(:set) { |_name, key, _v| key_a = key }
+        connect_and_capture(plugin: plugin_a, host_info: pg_host_info)
+        allow(mock_storage_service).to receive(:set) { |_name, key, _v| key_b = key }
+        connect_and_capture(plugin: plugin_b, host_info: pg_host_info)
+        expect(key_a).not_to eq(key_b)
+      end
+    end
+
+    context 'when idp_password differs' do
+      it 'produces a different cache key' do
+        key_a = nil
+        key_b = nil
+        plugin = build_plugin
+        allow(mock_storage_service).to receive(:set) { |_name, key, _v| key_a = key }
+        connect_and_capture(plugin:, host_info: pg_host_info, driver_props: { password: 'pw1' })
+        allow(mock_storage_service).to receive(:set) { |_name, key, _v| key_b = key }
+        connect_and_capture(plugin: build_plugin, host_info: pg_host_info, driver_props: { password: 'pw2' })
+        expect(key_a).not_to eq(key_b)
+      end
+    end
+
+    it 'does not include the raw idp_password in the key' do
+      captured_key = nil
+      allow(mock_storage_service).to receive(:set) { |_name, key, _v| captured_key = key }
+      connect_and_capture(plugin: build_plugin(idp_password: 'idpSecret'), host_info: pg_host_info)
+      expect(captured_key).not_to include('idpSecret')
     end
   end
 

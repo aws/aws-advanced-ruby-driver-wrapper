@@ -1200,11 +1200,13 @@ The dialect tells the wrapper how to query topology and identify roles.
 | `aurora-pg` | Aurora PostgreSQL |
 | `global-aurora-pg` | Aurora Global Database (PostgreSQL) |
 | `multi-az-pg-cluster` | RDS PostgreSQL Multi-AZ DB cluster (3 instances) |
+| `aurora-db-cluster-group-pg` | Aurora PostgreSQL DB cluster group routing endpoint |
 | `rds-pg` | RDS PostgreSQL (Single-AZ / Multi-AZ DB instance; also behind RDS Proxy) |
 | `pg` | Community PostgreSQL |
 | `aurora-mysql` | Aurora MySQL |
 | `global-aurora-mysql` | Aurora Global Database (MySQL) |
 | `multi-az-mysql-cluster` | RDS MySQL Multi-AZ DB cluster (3 instances) |
+| `aurora-db-cluster-group-mysql` | Aurora MySQL DB cluster group routing endpoint |
 | `rds-mysql` | RDS MySQL (Single-AZ / Multi-AZ DB instance; also behind RDS Proxy) |
 | `mysql` | Community MySQL |
 
@@ -1212,7 +1214,7 @@ An unknown code raises `Unknown dialect code: <code>`.
 
 ### 8.2 Auto-detection
 
-When `wrapper_dialect` is unset, the wrapper guesses from the host (global writer endpoint → `global-aurora-*`; cluster endpoint → `aurora-*`; other RDS hosts → `rds-*`; anything else → `pg` / `mysql`), then on the first connection queries the database to refine the guess (for example from `aurora-pg` to `global-aurora-pg` or `multi-az-pg-cluster`). The result is cached per endpoint for 24 hours, then detected again on the next connection, so a long-running process picks up an endpoint whose deployment type changed (for example a cluster later added to a Global Database).
+When `wrapper_dialect` is unset, the wrapper guesses from the host (global writer endpoint → `global-aurora-*`; DB cluster group routing endpoint (`.rw-` or `.ro-` under `.db-cluster-group.`) → `aurora-db-cluster-group-*`; cluster endpoint → `aurora-*`; other RDS hosts → `rds-*`; anything else → `pg` / `mysql`), then on the first connection queries the database to refine the guess (for example from `aurora-pg` to `global-aurora-pg` or `multi-az-pg-cluster`). The result is cached per endpoint for 24 hours, then detected again on the next connection, so a long-running process picks up an endpoint whose deployment type changed (for example a cluster later added to a Global Database). A DB cluster group routing endpoint is never probed, because the router forwards each statement on a mapped database to a member cluster, so the probe would describe the member rather than the router; the dialect is final from the host alone and the host list stays the routing endpoint.
 
 `wrapper_dialect` is optional. Setting it skips the probing and removes ambiguity, so set it when the deployment type is known, and always show it in Global Database configurations. If the user is unsure of the deployment type, leaving it unset is safe.
 
