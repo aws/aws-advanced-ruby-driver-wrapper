@@ -329,9 +329,111 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Monitoring::ClusterTopologyMonitor 
         [writer_host, reader_host]
       end
 
-      monitor.send(:instance_monitor, reader_host)
+      monitor.send(:instance_monitor, reader_host, Concurrent::AtomicBoolean.new(false))
 
       expect(monitor.instance_variable_get(:@instance_monitors_writer_info)).to eq(reader_host)
+    end
+
+    context 'connection ownership' do
+      let(:stop) { Concurrent::AtomicBoolean.new(false) }
+      let(:conn) { instance_double('Connection') }
+      let(:registry) { monitor.instance_variable_get(:@instance_monitor_connections) }
+
+      before do
+        allow(plugin_manager).to receive(:internal_connect).and_return(conn)
+        allow(driver_dialect).to receive(:closed?).and_return(false)
+      end
+
+      it 'closes its own connection exactly once when its role check fails' do
+        allow(db_dialect).to receive(:host_role).and_raise(StandardError, 'Bad file descriptor')
+        allow(monitor).to receive(:sleep)
+        closes = 0
+        allow(driver_dialect).to receive(:close_connection).with(conn) do
+          closes += 1
+          stop.make_true # stop after the first failed role check
+        end
+
+        monitor.send(:instance_monitor, reader_host, stop)
+
+        expect(closes).to eq(1)
+        expect(registry).to be_empty
+      end
+
+      it 'closes its own connection when stopped' do
+        allow(db_dialect).to receive(:host_role).and_return(AwsAdvancedRubyDriverWrapper::Host::HostRole::READER)
+        allow(topology_utils).to receive(:query_topology) do
+          stop.make_true
+          topology
+        end
+        allow(monitor).to receive(:sleep)
+
+        monitor.send(:instance_monitor, reader_host, stop)
+
+        expect(driver_dialect).to have_received(:close_connection).with(conn).once
+      end
+
+      it 'does not close a writer connection it handed over to the controller' do
+        allow(db_dialect).to receive(:host_role).and_return(AwsAdvancedRubyDriverWrapper::Host::HostRole::WRITER)
+        allow(topology_utils).to receive(:query_topology).and_return(topology)
+
+        monitor.send(:instance_monitor, writer_host, stop)
+
+        expect(monitor.instance_variable_get(:@instance_monitors_writer_conn).get).to be(conn)
+        expect(driver_dialect).not_to have_received(:close_connection)
+        expect(registry).to be_empty
+        expect(stop).to be_true
+      end
+
+      it 'leaves a connection already published as the writer to the controller if it is interrupted' do
+        allow(db_dialect).to receive(:host_role).and_return(AwsAdvancedRubyDriverWrapper::Host::HostRole::WRITER)
+        # Simulates Thread#kill arriving while the topology is fetched, after the writer was published.
+        allow(topology_utils).to receive(:query_topology).and_raise(Exception, 'killed')
+
+        expect { monitor.send(:instance_monitor, writer_host, stop) }.to raise_error(Exception, 'killed')
+
+        expect(monitor.instance_variable_get(:@instance_monitors_writer_conn).get).to be(conn)
+        expect(driver_dialect).not_to have_received(:close_connection)
+      end
+
+      it 'does not close a connection the controller already moved to the monitoring connection' do
+        allow(db_dialect).to receive(:host_role).and_return(AwsAdvancedRubyDriverWrapper::Host::HostRole::WRITER)
+        # The controller picks the writer up (writer_conn -> monitoring_connection), then the thread is killed.
+        allow(topology_utils).to receive(:query_topology) do
+          monitor.instance_variable_get(:@monitoring_connection).set(conn, close_old: false)
+          monitor.instance_variable_get(:@instance_monitors_writer_conn).set(nil, close_old: false)
+          raise Exception, 'killed' # rubocop:disable Lint/RaiseException
+        end
+
+        expect { monitor.send(:instance_monitor, writer_host, stop) }.to raise_error(Exception, 'killed')
+
+        expect(driver_dialect).not_to have_received(:close_connection)
+      end
+
+      it 'closes its connection when another monitor already found the writer' do
+        other = instance_double('Connection')
+        monitor.instance_variable_get(:@instance_monitors_writer_conn).set(other, close_old: false)
+        allow(db_dialect).to receive(:host_role).and_return(AwsAdvancedRubyDriverWrapper::Host::HostRole::WRITER)
+
+        monitor.send(:instance_monitor, writer_host, stop)
+
+        expect(driver_dialect).to have_received(:close_connection).with(conn).once
+        expect(driver_dialect).not_to have_received(:close_connection).with(other)
+      end
+
+      it 'does not remove a newer thread\'s registry entry when it exits' do
+        newer = instance_double('Connection')
+        allow(db_dialect).to receive(:host_role) do
+          registry[reader_host.host] = newer # a newer monitor for the same host registers its connection
+          stop.make_true
+          AwsAdvancedRubyDriverWrapper::Host::HostRole::READER
+        end
+        allow(topology_utils).to receive(:query_topology).and_return(topology)
+        allow(monitor).to receive(:sleep)
+
+        monitor.send(:instance_monitor, reader_host, stop)
+
+        expect(registry[reader_host.host]).to be(newer)
+      end
     end
   end
 
@@ -566,19 +668,173 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Monitoring::ClusterTopologyMonitor 
 
   describe '#close_instance_monitors' do
     context 'when instance monitors are running' do
-      it 'closes connections before joining threads' do
-        call_order = []
-        fake_thread = instance_double(Thread, alive?: false)
+      it 'signals stop and joins threads without closing or killing anything' do
+        fake_thread = instance_double(Thread, alive?: true)
         fake_conn   = instance_double('Connection')
         monitor.instance_variable_get(:@instance_monitors)['fake-host']            = fake_thread
         monitor.instance_variable_get(:@instance_monitor_connections)['fake-host'] = fake_conn
-        allow(driver_dialect).to receive(:close_connection) { call_order << :connection_closed }
-        allow(fake_thread).to receive(:join) { call_order << :thread_joined }
+        stop = monitor.instance_variable_get(:@instance_monitors_stop)
+        allow(fake_thread).to receive(:join) do
+          expect(stop).to be_true # the flag is set before waiting
+          fake_thread
+        end
+
+        allow(fake_thread).to receive(:kill)
 
         monitor.send(:close_instance_monitors)
 
-        expect(call_order).to eq %i[connection_closed thread_joined]
+        expect(driver_dialect).not_to have_received(:close_connection)
+        expect(fake_thread).not_to have_received(:kill)
+        expect(monitor.instance_variable_get(:@instance_monitors)).to be_empty
       end
+
+      it 'kills a thread that does not finish in time and closes the writer connection once it has exited' do
+        stub_const("#{described_class}::INSTANCE_MONITOR_JOIN_TIMEOUT_SEC", 0.05)
+        stub_const("#{described_class}::STRAGGLER_KILL_JOIN_TIMEOUT_SEC", 0.05)
+        stuck = instance_double(Thread)
+        joins = 0
+        allow(stuck).to receive(:join) { (joins += 1) == 1 ? nil : stuck } # exits after the kill
+        allow(stuck).to receive(:kill)
+        writer_conn = instance_double('Connection')
+        monitor.instance_variable_get(:@instance_monitors)['stuck-host'] = stuck
+        monitor.instance_variable_get(:@instance_monitors_writer_conn).set(writer_conn, close_old: false)
+
+        monitor.send(:close_instance_monitors)
+
+        expect(stuck).to have_received(:kill).once
+        expect(driver_dialect).to have_received(:close_connection).with(writer_conn).once
+      end
+
+      it 'keeps the writer connection open while a killed thread has still not exited' do
+        stub_const("#{described_class}::INSTANCE_MONITOR_JOIN_TIMEOUT_SEC", 0.05)
+        stub_const("#{described_class}::STRAGGLER_KILL_JOIN_TIMEOUT_SEC", 0.05)
+        stuck = instance_double(Thread, kill: nil, join: nil)
+        writer_conn = instance_double('Connection')
+        monitor.instance_variable_get(:@instance_monitors)['stuck-host'] = stuck
+        monitor.instance_variable_get(:@instance_monitors_writer_conn).set(writer_conn, close_old: false)
+
+        monitor.send(:close_instance_monitors)
+
+        expect(driver_dialect).not_to have_received(:close_connection)
+        expect(monitor.instance_variable_get(:@instance_monitors_writer_conn).get).to be(writer_conn)
+      end
+
+      it 'closes the unclaimed writer connection once all threads have finished' do
+        done = instance_double(Thread)
+        allow(done).to receive(:join).and_return(done)
+        writer_conn = instance_double('Connection')
+        monitor.instance_variable_get(:@instance_monitors)['done-host'] = done
+        monitor.instance_variable_get(:@instance_monitors_writer_conn).set(writer_conn, close_old: false)
+
+        monitor.send(:close_instance_monitors)
+
+        expect(driver_dialect).to have_received(:close_connection).with(writer_conn).once
+      end
+    end
+
+    it 'does not let a stopped generation resume when a new generation starts' do
+      old_stop = monitor.instance_variable_get(:@instance_monitors_stop)
+      monitor.send(:close_instance_monitors)
+      monitor.send(:begin_instance_monitor_generation)
+
+      expect(old_stop).to be_true
+      expect(monitor.send(:instance_monitors_stopped?)).to be(false)
+    end
+
+    it 'zeroes the stable start time' do
+      monitor.instance_variable_set(:@stable_start_time, 123.0)
+
+      monitor.send(:close_instance_monitors)
+
+      expect(monitor.instance_variable_get(:@stable_start_time)).to eq(0)
+    end
+  end
+
+  describe 'stale instance monitor generations' do
+    let(:stop) { Concurrent::AtomicBoolean.new(false) }
+
+    it 'records a finished cycle for a running generation' do
+      monitor.send(:record_cycle_complete, reader_host, stop)
+
+      expect(monitor.instance_variable_get(:@completed_one_cycle)[reader_host.id]).to be(true)
+    end
+
+    it 'does not write into the maps once the generation is stopped' do
+      stop.make_true
+
+      monitor.send(:record_cycle_complete, reader_host, stop)
+      monitor.send(:record_cycle_complete, reader_host, stop, keep_topology: true)
+
+      expect(monitor.instance_variable_get(:@completed_one_cycle)).to be_empty
+    end
+
+    it 'does not store a topology from a stopped generation' do
+      stop.make_true
+      allow(topology_utils).to receive(:query_topology).and_return(topology)
+
+      monitor.send(:reader_fetch_topology, instance_double('Connection'), reader_host, false, stop)
+
+      expect(monitor.instance_variable_get(:@instance_monitor_topologies)).to be_empty
+      expect(monitor.instance_variable_get(:@latest_topology)).to be_nil
+    end
+  end
+
+  describe '#abandon_connections' do
+    it 'abandons each registered instance monitor connection once and empties the registry' do
+      allow(driver_dialect).to receive(:abandon_connection)
+      conn = instance_double('Connection')
+      registry = monitor.instance_variable_get(:@instance_monitor_connections)
+      registry['reader-1'] = conn
+
+      monitor.abandon_connections
+      monitor.abandon_connections
+
+      expect(driver_dialect).to have_received(:abandon_connection).with(conn).once
+      expect(registry).to be_empty
+    end
+  end
+
+  describe 'writer handoff' do
+    it 'does not pick up a writer connection before its host has been published' do
+      conn = instance_double('Connection')
+      monitor.instance_variable_get(:@instance_monitors_writer_conn).set(conn, close_old: false)
+
+      expect(monitor.send(:writer_picked_up_from_instance_monitors?)).to be(false)
+      expect(monitor.instance_variable_get(:@monitoring_connection).get).to be_nil
+    end
+  end
+
+  describe '#spawn_instance_monitor' do
+    it 'does not start a thread once the current generation has been stopped' do
+      monitor.send(:close_instance_monitors)
+      allow(Thread).to receive(:new).and_call_original
+
+      monitor.send(:spawn_instance_monitor, reader_host)
+
+      expect(Thread).not_to have_received(:new)
+      expect(monitor.instance_variable_get(:@instance_monitors)).to be_empty
+    end
+
+    it 'does not register a monitor or raise when the thread cannot be created' do
+      allow(Thread).to receive(:new).and_raise(ThreadError, 'can\'t create Thread')
+
+      expect { monitor.send(:spawn_instance_monitor, reader_host) }.not_to raise_error
+      expect(monitor.instance_variable_get(:@instance_monitors)).to be_empty
+    end
+
+    it 'registers the thread it starts so close_instance_monitors joins it' do
+      allow(db_dialect).to receive(:host_role).and_return(AwsAdvancedRubyDriverWrapper::Host::HostRole::READER)
+      allow(plugin_manager).to receive(:internal_connect).and_raise(StandardError, 'unreachable')
+      allow(monitor).to receive(:sleep) { Thread.pass }
+
+      monitor.send(:spawn_instance_monitor, reader_host)
+      thread = monitor.instance_variable_get(:@instance_monitors)[reader_host.host]
+      expect(thread).to be_a(Thread)
+
+      monitor.send(:close_instance_monitors)
+
+      expect(thread).not_to be_alive
+      expect(monitor.instance_variable_get(:@instance_monitors)).to be_empty
     end
   end
 
