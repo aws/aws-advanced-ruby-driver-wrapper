@@ -21,6 +21,10 @@ module AwsAdvancedRubyDriverWrapper
       # quoted literals and comments. Anything that counts the +?+ placeholders of a statement has to
       # skip both, since a +?+ inside either is not a placeholder, and miscounting one binds a value
       # to the wrong column.
+      #
+      # Callers pass a binary copy of the UTF-8 text, where every index is a byte offset. Everything
+      # looked for here is ASCII, and in UTF-8 every byte of a multibyte character is 0x80 or above,
+      # so the bytes are read the same way as the characters.
       module MysqlText
         # The quote characters a literal can be wrapped in. A backtick quotes an identifier rather than
         # a value, but is included so a +?+ inside a backtick-quoted name is not miscounted either.
@@ -187,6 +191,36 @@ module AwsAdvancedRubyDriverWrapper
           nil
         end
 
+        # Where the parenthesised group opened at +start+ closes, skipping quoted literals but not
+        # looking for comments, like +each_segment+ with +comments: false+. It stops at the close
+        # rather than reading the rest of the text.
+        #
+        # @return [Integer, nil] the index of the closing parenthesis, or nil when the group never
+        #   closes
+        def group_close(text, start)
+          depth = 0
+          index = start
+
+          while index < text.length
+            char = text[index]
+            if QUOTES.include?(char)
+              index = literal_end(text, index)
+              return nil if index.nil?
+
+              next
+            end
+
+            depth += 1 if char == '('
+            if char == ')'
+              depth -= 1
+              return index if depth.zero?
+            end
+            index += 1
+          end
+
+          nil
+        end
+
         # @return [Integer, nil] the index just past the quote that closes the literal opened at
         #   +start+, or nil when it is never closed
         def literal_end(text, start)
@@ -206,8 +240,10 @@ module AwsAdvancedRubyDriverWrapper
         def dash_comment?(text, index)
           return false unless text[index, 2] == '--'
 
+          # MySQL tests the byte after the dashes, so only ASCII whitespace and control characters
+          # count: +--+ followed by a C1 control character such as U+0085 is two minus signs and a name.
           following = text[index + 2]
-          following.nil? || following.match?(/[\s[:cntrl:]]/)
+          following.nil? || following.match?(/[\x00-\x20\x7F]/)
         end
       end
     end

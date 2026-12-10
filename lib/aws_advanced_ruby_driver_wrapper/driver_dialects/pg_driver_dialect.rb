@@ -96,6 +96,12 @@ module AwsAdvancedRubyDriverWrapper
         :postgresql
       end
 
+      # PG's native key is +:dbname+; +:database+ (Rails convention) is normalised in
+      # +prepare_connect_config+.
+      def database_property_key
+        :dbname
+      end
+
       def connect(host_info, config)
         ::PG::Connection.new(**prepare_connect_config(host_info, config))
       end

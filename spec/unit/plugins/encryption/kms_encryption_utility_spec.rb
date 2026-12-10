@@ -55,9 +55,24 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::Encryption::KmsEncryptionU
     props[:encryption_data_key_cache_enabled] = false
     props
   end
+  let(:metadata_manager) { instance_double(encryption::MetadataManager, start: nil, shutdown: nil, refresh: nil) }
+  let(:cache_double) { instance_double(encryption::DataKeyCache, shutdown: nil) }
+  let(:props2) do
+    p = Concurrent::Map.new
+    props.each_pair { |k, v| p[k] = v }
+    p[:encryption_metadata_schema] = 'other_schema'
+    p
+  end
   subject(:utility) { described_class.new(service_container, props, kms_client: kms_client) }
 
-  after { utility.cleanup }
+  before do
+    allow(encryption::MetadataManager).to receive(:new).and_return(metadata_manager)
+  end
+
+  after do
+    utility.cleanup
+    described_class.reset_shared_registry!
+  end
 
   describe '#initialize' do
     it 'needs a service container to connect through' do
@@ -162,7 +177,7 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::Encryption::KmsEncryptionU
       expect(utility).to be_initialized
       expect(utility.sql_runner).to be_a(encryption::SqlRunner)
       expect(utility.key_manager).to be_a(encryption::KeyManager)
-      expect(utility.metadata_manager).to be_a(encryption::MetadataManager)
+      expect(utility.metadata_manager).to eq(metadata_manager)
     end
 
     # The SQL the plugin runs itself has to be written for the driver the application connects with.
@@ -172,7 +187,7 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::Encryption::KmsEncryptionU
     end
 
     it 'loads the kms_encryption metadata' do
-      metadata_manager = instance_double(encryption::MetadataManager, start: nil, shutdown: nil)
+      metadata_manager = instance_double(encryption::MetadataManager, start: nil, shutdown: nil, refresh: nil)
       allow(encryption::MetadataManager).to receive(:new).and_return(metadata_manager)
 
       utility.ensure_initialized
@@ -206,7 +221,7 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::Encryption::KmsEncryptionU
     end
 
     it 'reports a metadata load that failed' do
-      metadata_manager = instance_double(encryption::MetadataManager, shutdown: nil)
+      metadata_manager = instance_double(encryption::MetadataManager, shutdown: nil, refresh: nil)
       allow(metadata_manager).to receive(:start)
         .and_raise(AwsAdvancedRubyDriverWrapper::Errors::MetadataError.load_failed('relation does not exist'))
       allow(encryption::MetadataManager).to receive(:new).and_return(metadata_manager)
@@ -224,13 +239,13 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::Encryption::KmsEncryptionU
     before do
       allow(encryption::SchemaValidator).to receive(:new).and_return(schema_validator)
       allow(schema_validator).to receive(:validate).and_return(result)
+      allow(metadata_manager).to receive(:with_connection).and_yield(connection)
     end
 
     it 'validates the schema over its own connection' do
       expect(utility.validate_schema).to be(result)
 
       expect(schema_validator).to have_received(:validate).with(connection)
-      expect(plugin_manager).to have_received(:internal_connect)
     end
 
     it 'builds the components if they are not built yet' do
@@ -328,10 +343,6 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::Encryption::KmsEncryptionU
   end
 
   describe '#cleanup' do
-    let(:metadata_manager) { instance_double(encryption::MetadataManager, start: nil, shutdown: nil) }
-
-    before { allow(encryption::MetadataManager).to receive(:new).and_return(metadata_manager) }
-
     it 'stops the metadata refresh and clears the cached data keys' do
       utility.ensure_initialized
       allow(utility.data_key_cache).to receive(:shutdown)
@@ -374,6 +385,87 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::Encryption::KmsEncryptionU
       expect(utility).to be_closed
       expect { utility.cleanup }.not_to raise_error
       expect(metadata_manager).not_to have_received(:shutdown)
+    end
+  end
+
+  describe 'process-level shared resources' do
+    context 'when two utilities share the same config' do
+      it 'returns the same DataKeyCache instance from both' do
+        u2 = described_class.new(service_container, props, kms_client: kms_client)
+        expect(utility.data_key_cache).to equal(u2.data_key_cache)
+        u2.cleanup
+      end
+
+      it 'builds the MetadataManager only once across both' do
+        allow(encryption::MetadataManager).to receive(:new).and_call_original
+
+        utility.ensure_initialized
+        u2 = described_class.new(service_container, props, kms_client: kms_client)
+        u2.ensure_initialized
+
+        expect(encryption::MetadataManager).to have_received(:new).once
+        u2.cleanup
+      end
+
+      it 'returns the same MetadataManager instance from both' do
+        utility.ensure_initialized
+        u2 = described_class.new(service_container, props, kms_client: kms_client)
+        u2.ensure_initialized
+
+        expect(utility.metadata_manager).to equal(u2.metadata_manager)
+        u2.cleanup
+      end
+    end
+
+    context 'when MetadataManager.start raises on the first initialization attempt' do
+      before do
+        allow(metadata_manager).to receive(:start)
+          .and_raise(AwsAdvancedRubyDriverWrapper::Errors::MetadataError.load_failed('schema missing'))
+          .once
+      end
+
+      it 'clears the installed manager so the same connection can retry successfully' do
+        expect { utility.ensure_initialized }
+          .to raise_error(AwsAdvancedRubyDriverWrapper::Errors::MetadataError)
+
+        allow(metadata_manager).to receive(:start)
+        expect { utility.ensure_initialized }.not_to raise_error
+        expect(utility.metadata_manager).not_to be_nil
+      end
+    end
+
+    context 'when two utilities have different configs' do
+      it 'returns different DataKeyCache instances' do
+        u2 = described_class.new(service_container, props2, kms_client: kms_client)
+        expect(utility.data_key_cache).not_to equal(u2.data_key_cache)
+        u2.cleanup
+      end
+    end
+
+    context 'when one of two utilities sharing a config is cleaned up' do
+      before do
+        allow(encryption::DataKeyCache).to receive(:new).and_return(cache_double)
+      end
+
+      it 'does not shut down the shared data key cache' do
+        u2 = described_class.new(service_container, props, kms_client: kms_client)
+        utility.cleanup
+        expect(cache_double).not_to have_received(:shutdown)
+        u2.cleanup
+      end
+    end
+
+    context 'when both utilities sharing a config are cleaned up' do
+      before do
+        allow(encryption::DataKeyCache).to receive(:new).and_return(cache_double)
+      end
+
+      it 'shuts down the shared data key cache exactly once' do
+        u2 = described_class.new(service_container, props, kms_client: kms_client)
+        utility.cleanup
+        u2.cleanup
+        expect(cache_double).to have_received(:shutdown).once
+      end
     end
   end
 end

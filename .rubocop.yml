@@ -2,6 +2,7 @@ plugins:
   - rubocop-performance
 
 AllCops:
+  SuggestExtensions: false   # suppress the rubocop-rspec tip noise
   NewCops: enable
   TargetRubyVersion: 3.3
   Exclude:

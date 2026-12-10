@@ -161,6 +161,12 @@ module AwsAdvancedRubyDriverWrapper
         raise NotImplementedError
       end
 
+      # Returns the property key the underlying driver expects for the database name.
+      # Override in driver-specific dialects where the key differs.
+      def database_property_key
+        :database
+      end
+
       # Returns the property key the underlying driver expects for the database username.
       # Override in driver-specific dialects where the key differs.
       def user_property_key
