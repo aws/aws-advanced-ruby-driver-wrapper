@@ -35,6 +35,8 @@ module AwsAdvancedRubyDriverWrapper
       INSTANCE_MONITOR_SLEEP_SEC = 0.1
       INITIAL_BACKOFF_SEC = 0.1
       MAX_BACKOFF_SEC = 10
+      # Total time close_instance_monitors waits for instance monitor threads to finish.
+      INSTANCE_MONITOR_JOIN_TIMEOUT_SEC = 10.0
 
       # @param service_container [Services::ServiceContainer]
       # @param cluster_id [String]
@@ -79,7 +81,8 @@ module AwsAdvancedRubyDriverWrapper
 
         @instance_monitors = Concurrent::Map.new # { host_string => Thread }
         @instance_monitor_connections = Concurrent::Map.new # { host_string => raw connection }
-        @stop_instance_monitors = false
+        @instance_monitors_stop = Concurrent::AtomicBoolean.new(false)
+        @instance_monitors_lock = Mutex.new
         @instance_monitors_writer_conn = MonitorConnection.new(service_container.dialect_service.driver_dialect)
         @panic_mutex = Mutex.new
         @instance_monitors_writer_info = nil
@@ -137,7 +140,7 @@ module AwsAdvancedRubyDriverWrapper
         driver_dialect = @service_container.dialect_service.driver_dialect
         @instance_monitor_connections.each_pair do |host, conn|
           driver_dialect.abandon_connection(conn)
-          @instance_monitor_connections.delete(host)
+          @instance_monitor_connections.delete_pair(host, conn)
         end
       end
 
@@ -158,7 +161,6 @@ module AwsAdvancedRubyDriverWrapper
           end
         end
       ensure
-        @stop_instance_monitors = true
         close_instance_monitors
         @monitoring_conn_lock.synchronize { @monitoring_connection.close }
         @instance_monitors_writer_conn.close
@@ -177,11 +179,12 @@ module AwsAdvancedRubyDriverWrapper
       def run_regular_mode_iteration
         close_instance_monitors unless @instance_monitors.empty?
 
-        conn = @monitoring_connection.get
+        conn = nil
         hosts = nil
 
-        # Hold the lock while querying so force_refresh knows not to close this connection.
+        # Hold the lock while reading and querying so force_refresh and reset! cannot close this connection.
         @monitoring_conn_lock.synchronize do
+          conn = @monitoring_connection.get
           hosts = fetch_topology_and_update_cache(conn)
         end
 
@@ -232,7 +235,7 @@ module AwsAdvancedRubyDriverWrapper
         hosts = stored_hosts || open_any_connection_and_update_topology
         # Close any previously running instance monitors.
         close_instance_monitors
-        @stop_instance_monitors = false
+        @instance_monitors_stop = Concurrent::AtomicBoolean.new(false)
 
         return if hosts.nil? || @verified_writer
 
@@ -255,14 +258,13 @@ module AwsAdvancedRubyDriverWrapper
         @verified_writer = true
         @high_refresh_end_time = monotonic_time + HIGH_REFRESH_DURATION_SEC
 
-        @stop_instance_monitors = true
         close_instance_monitors
         true
       end
 
       def check_new_hosts_for_instance_monitors
         hosts = @latest_topology
-        return if hosts.nil? || @stop_instance_monitors
+        return if hosts.nil? || @instance_monitors_stop.true?
 
         hosts.first(@max_instance_monitors).each do |host_info|
           existing = @instance_monitors[host_info.host]
@@ -276,7 +278,8 @@ module AwsAdvancedRubyDriverWrapper
       end
 
       def spawn_instance_monitor(host_info)
-        thread = Thread.new { instance_monitor(host_info) }
+        stop = @instance_monitors_stop
+        thread = Thread.new { instance_monitor(host_info, stop) }
         thread.name = "instance-monitor-#{host_info.host}"
         @instance_monitors[host_info.host] = thread
       end
@@ -333,12 +336,12 @@ module AwsAdvancedRubyDriverWrapper
 
       # --- Instance Monitor ---
 
-      def instance_monitor(host_info)
+      def instance_monitor(host_info, stop)
         conn = nil
         connection_attempts = 0
         writer_changed = false
 
-        until @stop_instance_monitors
+        until stop.true?
           if conn.nil?
             conn = attempt_host_connection(host_info, connection_attempts)
             if conn.nil?
@@ -355,21 +358,22 @@ module AwsAdvancedRubyDriverWrapper
 
           # If the connection was closed externally abandon it and reconnect on the next iteration.
           if @service_container.dialect_service.driver_dialect.closed?(conn)
+            @instance_monitor_connections.delete_pair(host_info.host, conn)
             conn = nil
-            @instance_monitor_connections.delete(host_info.host)
+            @instance_monitor_connections.delete_pair(host_info.host, conn)
             next
           end
 
           role = check_host_role(conn)
           if role.nil?
+            @instance_monitor_connections.delete_pair(host_info.host, conn)
             safe_close_connection(conn)
             conn = nil
-            @instance_monitor_connections.delete(host_info.host)
             next
           end
 
           if role == Host::HostRole::WRITER
-            handle_writer_found(host_info, conn)
+            conn = nil if claim_writer?(host_info, conn, stop)
             return
           end
 
@@ -381,12 +385,12 @@ module AwsAdvancedRubyDriverWrapper
       rescue StandardError => e
         logger.debug("[#{@cluster_id}] Instance Monitor #{host_info.host}: #{e.message}")
       ensure
-        @instance_monitor_connections.delete(host_info.host)
+        @instance_monitor_connections.delete_pair(host_info.host, conn) if conn
         @panic_mutex.synchronize do
           @completed_one_cycle[host_info.id] = true
           @instance_monitor_topologies.delete(host_info.id)
         end
-        safe_close_connection(conn) if conn && conn != @instance_monitors_writer_conn.get
+        safe_close_connection(conn) if conn
       end
 
       def attempt_host_connection(host_info, attempts)
@@ -405,16 +409,18 @@ module AwsAdvancedRubyDriverWrapper
         nil
       end
 
-      def handle_writer_found(host_info, conn)
-        # If compare_and_set fails, another instance monitor already found the writer. Connection will be closed in
-        # caller's ensure block.
-        return unless @instance_monitors_writer_conn.compare_and_set(nil, conn)
+      def claim_writer?(host_info, conn, stop)
+        # If compare_and_set fails, another instance monitor already found the writer and the caller keeps ownership
+        # and closes conn in its ensure block.
+        return false unless @instance_monitors_writer_conn.compare_and_set(nil, conn)
 
+        @instance_monitor_connections.delete_pair(host_info.host, conn)
         fetch_topology_and_update_cache(conn)
         host_info.availability = Host::HostAvailability::AVAILABLE
         @instance_monitors_writer_info = host_info
-        @stop_instance_monitors = true
+        stop.make_true
         logger.info("[#{@cluster_id}] Writer verified: #{host_info.host}")
+        true
       end
 
       def reader_fetch_topology(conn, host_info, writer_changed)
@@ -633,9 +639,8 @@ module AwsAdvancedRubyDriverWrapper
 
       def reset!
         logger.debug("[#{@cluster_id}] Monitor reset")
-        @stop_instance_monitors = true
         close_instance_monitors
-        @stop_instance_monitors = false
+        @instance_monitors_stop = Concurrent::AtomicBoolean.new(false)
         @monitoring_conn_lock.synchronize { @monitoring_connection.set(nil) }
         @verified_writer = false
         @writer_info = nil
@@ -650,27 +655,26 @@ module AwsAdvancedRubyDriverWrapper
 
       # --- Cleanup helpers ---
 
-      # Closes all instance monitor connections so that any in-flight queries exits safely.
-      # This MUST be called before join/kill on the threads.
-      def close_instance_monitor_connections
-        @instance_monitor_connections.each_pair do |host, conn|
-          safe_close_connection(conn)
-          @instance_monitor_connections.delete(host)
-        end
-      end
-
+      # Stops the current generation of instance monitors and waits for their threads to finish. It never closes an
+      # instance monitor's connection and never kills a thread: each thread closes its own connection when it sees the
+      # stop flag or when its in-flight query hits the monitoring read/write timeout.
       def close_instance_monitors
-        @stop_instance_monitors = true
-        close_instance_monitor_connections
-        @instance_monitors.each_value do |t|
-          t.join(5)
-          t.kill if t.alive?
+        @instance_monitors_lock.synchronize do
+          @instance_monitors_stop.make_true
+
+          deadline = monotonic_time + INSTANCE_MONITOR_JOIN_TIMEOUT_SEC
+          stragglers = @instance_monitors.values.reject { |t| t.join([deadline - monotonic_time, 0].max) }
+          unless stragglers.empty?
+            logger.debug("[#{@cluster_id}] #{stragglers.size} instance monitor thread(s) still running after " \
+                         "#{INSTANCE_MONITOR_JOIN_TIMEOUT_SEC}s; they will close their own connections when done")
+          end
+          @instance_monitors.clear
+
+          cleanup_host_writer_connection if stragglers.empty?
+          @stable_start_time = 0
+          @instance_monitor_topologies.clear
+          @completed_one_cycle.clear
         end
-        @instance_monitors.clear
-        cleanup_host_writer_connection
-        @stable_start_time = 0
-        @instance_monitor_topologies.clear
-        @completed_one_cycle.clear
       end
 
       def cleanup_host_writer_connection
