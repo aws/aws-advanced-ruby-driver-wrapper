@@ -549,6 +549,36 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Services::PluginManager do
         .to be > plugin_classes.index(AwsAdvancedRubyDriverWrapper::Plugins::FailoverPlugin)
     end
 
+    # connection_lifetime has to decide whether a call runs at all before any other plugin acts on it,
+    # and its replacement connection has to pass through every other plugin's connect.
+    it 'orders the connection_lifetime plugin before other plugins' do
+      container = service_container_with_wrapper_props(wrapper_plugins: 'kms_encryption,failover,initial_connection,connection_lifetime',
+                                                       connection_lifetime_sec: 3600, encryption_kms_region: 'us-east-1',
+                                                       encryption_allowed_master_key_arns: 'arn:aws:kms:us-east-1:123456789012:key/test')
+      manager = described_class.new(container)
+
+      expect(manager.instance_variable_get(:@plugins).first).to be_a(AwsAdvancedRubyDriverWrapper::Plugins::ConnectionLifetimePlugin)
+    end
+
+    it 'gives the connection_lifetime plugin a lower weight than every other plugin' do
+      weights = described_class.plugin_weights
+      lifetime_weight = weights.fetch(AwsAdvancedRubyDriverWrapper::Plugins::ConnectionLifetimePlugin)
+      # A plugin registered without a weight is placed after the plugin before it, so it has no fixed
+      # weight to compare.
+      relative = described_class.const_get(:WEIGHT_RELATIVE_TO_PRIOR_PLUGIN)
+      other_weights = weights.except(AwsAdvancedRubyDriverWrapper::Plugins::ConnectionLifetimePlugin).values - [relative]
+
+      expect(other_weights).not_to be_empty
+      expect(other_weights).to all(be > lifetime_weight)
+    end
+
+    it 'loads the connection_lifetime plugin for the connection_lifetime code' do
+      container = service_container_with_wrapper_props(wrapper_plugins: 'connection_lifetime', connection_lifetime_sec: 3600)
+      manager = described_class.new(container)
+
+      expect(manager.plugin_in_use?(AwsAdvancedRubyDriverWrapper::Plugins::ConnectionLifetimePlugin)).to be true
+    end
+
     it 'does not raise an error when all plugin codes are unique' do
       container = service_container_with_wrapper_props(wrapper_plugins: 'failover')
       expect { described_class.new(container) }.not_to raise_error

@@ -40,6 +40,7 @@ The plugin-based design ensures applications only load the functionality they ne
 | KMS Encryption                 | Transparently encrypts and decrypts individual table columns using data keys held in AWS KMS. See [KMS Encryption Plugin](https://aws.github.io/aws-advanced-wrapper-docs/ruby/using-plugins/kms-encryption).                          |
 | Federated Auth                 | Authenticates using federated identity providers (e.g. ADFS) via AWS IAM to generate short-lived database credentials. See [Federated Auth Plugin](https://aws.github.io/aws-advanced-wrapper-docs/ruby/using-plugins/federated-auth). |
 | Okta                           | Authenticates using Okta as the identity provider to generate short-lived IAM-based database credentials. See [Okta Plugin](https://aws.github.io/aws-advanced-wrapper-docs/ruby/using-plugins/okta-auth).                             |
+| Connection Lifetime            | Replaces or closes a connection once it has been open for `connection_lifetime_sec`, checked before the next call that reaches the database.                                                                                           |
 
 > [!IMPORTANT]
 > **`iam` and `secrets_manager` are mutually exclusive.** Only one authentication plugin may be active at a time. Configuring both will raise a `PluginConflictError` at connection initialization.
@@ -47,6 +48,18 @@ The plugin-based design ensures applications only load the functionality they ne
 ### Preserve Existing Workflows
 
 The wrapper design allows developers to continue using their preferred Ruby drivers and existing ActiveRecord code while gaining service-specific enhancements. No application rewrites are required — you only change the adapter name in your database configuration.
+
+### Aurora DB Cluster Groups and Aurora Data Groups (preview)
+
+The wrapper recognizes the endpoints of [DB cluster groups for Aurora](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/databaseclustergroups.html) and [Aurora data groups](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-data-groups.html). Both features are in preview.
+
+Neither endpoint leads to a fixed set of database instances. A DB cluster group routing endpoint leads to an AWS-managed routing layer that sends each statement to the member cluster that holds the data. A data group endpoint follows its data group when the data group moves to another DB cluster.
+
+The topology-based plugins, `failover`, `gdb_failover`, `initial_connection`, `custom_endpoint` and `bg`, are not compatible with either endpoint. Set `wrapper_plugins` explicitly when you connect to one, because the default plugins are `failover` and `initial_connection`.
+
+The routing layer closes every connection 12 hours after it opens, and closes an idle connection after 30 minutes ([Managing connections](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/databaseclustergroups-connection-management.html)). ActiveRecord's default pool `idle_timeout` of 300 seconds already retires idle connections first. To retire connections before the 12-hour limit, set the pool's `max_age` on ActiveRecord 8.1, or use the Connection Lifetime plugin (`connection_lifetime`) on ActiveRecord 7.2 and 8.0, which have no `max_age`. IAM database authentication is not available yet at the routing endpoint, so the `iam`, `federated_auth` and `okta` plugins cannot sign in there. Use a password or `secrets_manager` instead ([IAM and API permissions](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/databaseclustergroups-iam.html)).
+
+See [Aurora Data Groups and DB Cluster Groups](#aurora-data-groups-and-db-cluster-groups) under Known Limitations for the ActiveRecord adapters.
 
 ## Installation
 
@@ -242,6 +255,53 @@ Technical documentation regarding the functionality of the AWS Advanced Ruby Dri
 #### Amazon RDS Blue/Green Deployments
 
 Support for Blue/Green deployments using the wrapper requires specific metadata tables. Please refer to the plugin documentation for the supported database engine versions.
+
+#### Aurora Data Groups and DB Cluster Groups
+
+[Aurora data groups](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-data-groups.html) and [DB cluster groups for Aurora](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/databaseclustergroups.html) are in preview. Find your endpoint and adapter in this table:
+
+| Endpoint | Adapter | Supported | What to do |
+| --- | --- | --- | --- |
+| Data group | `aws_postgresql`, `aws_mysql2`, `aws_trilogy` | Yes | [Set `wrapper_plugins`](#aurora-db-cluster-groups-and-aurora-data-groups-preview). |
+| DB cluster group | `aws_mysql2`, `aws_trilogy` | Yes | [Set `wrapper_plugins`](#aurora-db-cluster-groups-and-aurora-data-groups-preview) and [a literal `sql_mode`](#set-a-literal-sql_mode-for-mysql). |
+| DB cluster group | `aws_postgresql` | No | Connect ActiveRecord to a DB cluster endpoint instead, or [use the wrapper without ActiveRecord](#use-the-postgresql-wrapper-without-activerecord). |
+
+##### Set a literal `sql_mode` for MySQL
+
+On every new connection, ActiveRecord sets `sql_mode` to an expression built from `@@sql_mode`, and a DB cluster group endpoint accepts only a literal value. The stock `mysql2` and `trilogy` adapters fail the same way. Set a literal `sql_mode` under `variables`:
+
+```yaml
+# config/database.yml
+production:
+  adapter: aws_mysql2
+  host: <cluster-group-name>.rw-<XYZ>.db-cluster-group.<region>.rds.amazonaws.com
+  username: '<username>'
+  password: '<password>'
+  ssl_mode: required
+  wrapper_plugins: ''
+  variables:
+    sql_mode: STRICT_ALL_TABLES,NO_AUTO_VALUE_ON_ZERO
+```
+
+##### Use the PostgreSQL wrapper without ActiveRecord
+
+On every new connection, ActiveRecord queries the `pg_type` system catalog to build its type map, and a DB cluster group endpoint rejects the query with `PG::FeatureNotSupported: APG catalog query rewrite is not yet supported`. No ActiveRecord setting skips the query, and the stock `postgresql` adapter fails the same way. The wrapper's `pg` connection does not run that query, so it can connect to a DB cluster group endpoint:
+
+```ruby
+# main.rb
+require 'aws_advanced_ruby_driver_wrapper/postgresql'
+
+conn = AwsAdvancedRubyDriverWrapper::WrapperPgConnection.new(
+  host: '<cluster-group-name>.rw-<XYZ>.db-cluster-group.<region>.rds.amazonaws.com',
+  dbname: '<database>',
+  user: '<username>',
+  password: '<password>',
+  sslmode: 'require',
+  wrapper_plugins: ''
+)
+puts conn.exec('SELECT 1').getvalue(0, 0)
+conn.close
+```
 
 ## Getting Help and Opening Issues
 

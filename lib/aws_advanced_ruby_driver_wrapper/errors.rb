@@ -50,6 +50,42 @@ module AwsAdvancedRubyDriverWrapper
       end
     end
 
+    # Base class of the errors the connection_lifetime plugin raises when a connection reached its
+    # maximum lifetime, so one rescue clause catches every outcome.
+    class ConnectionLifetimeError < AwsError; end
+
+    # Raised by the connection_lifetime plugin when it closed a connection that reached its maximum
+    # lifetime. Every later call that reaches the database raises this error too, until the
+    # connection is discarded or reset. If an error was raised while closing the connection, it is attached as the cause.
+    class ConnectionLifetimeExpiredError < ConnectionLifetimeError
+      def initialize
+        super('The connection has reached its maximum lifetime and has been closed.', connection_broken: true)
+      end
+    end
+
+    # Raised by the connection_lifetime plugin when the connection reached its maximum lifetime and a
+    # replacement connection could not be opened. The error that stopped the replacement is attached as the cause.
+    class ConnectionLifetimeFailedError < ConnectionLifetimeError
+      def initialize
+        super('Unable to open a replacement connection after the connection reached its maximum lifetime.',
+              connection_broken: true)
+      end
+    end
+
+    # Raised by the connection_lifetime plugin after it replaced a connection that reached its
+    # maximum lifetime. The call that raised it was not run; session state set on the old connection
+    # is gone, so set it again before retrying the call.
+    class ConnectionLifetimeSuccessError < ConnectionLifetimeError
+      def initialize
+        super(
+          'The active SQL connection has changed because it reached its maximum lifetime. ' \
+          'Please re-configure session state if required and retry the operation.',
+          connection_broken: false,
+          needs_reconfiguration: true
+        )
+      end
+    end
+
     class IamAuthError < AwsError; end
     class SamlAuthError < AwsError; end
     class SecretsManagerAuthError < AwsError; end
