@@ -14,6 +14,7 @@
 #  See the License for the specific language governing permissions and
 #  limitations under the License.
 
+require_relative '../sql_encoding'
 require_relative 'mysql_text'
 require_relative 'query_analysis'
 require_relative 'query_type'
@@ -22,6 +23,16 @@ module AwsAdvancedRubyDriverWrapper
   module Utils
     module Parser
       module MysqlStatementAnalyzer
+        # A character MySQL reads as part of a keyword or unquoted name: an ASCII letter, digit,
+        # underscore or dollar sign, or any character outside ASCII. The statement is read as a binary
+        # copy of its UTF-8 text (see +analyze+), where every byte of a multibyte character is outside
+        # ASCII, so spelling the class out as the ASCII characters it excludes covers those bytes too.
+        WORD_CHAR = /[^\x00-\x23\x25-\x2F\x3A-\x40\x5B-\x5E\x60\x7B-\x7F]/
+        # Where a keyword starts or ends. +\b+ cannot be used on the binary copy: it would see a
+        # boundary between +UPDATE+ and a multibyte name written straight after it, where MySQL
+        # reads a single name.
+        WORD_BOUNDARY = /(?:(?<=#{WORD_CHAR})(?!#{WORD_CHAR})|(?<!#{WORD_CHAR})(?=#{WORD_CHAR}))/
+
         # One part of a name, quoted or not. MySQL quotes a part on its own, which is how it writes a
         # name that would otherwise be a reserved word.
         #
@@ -41,23 +52,23 @@ module AwsAdvancedRubyDriverWrapper
         # statement behaves, not what it writes, so the table has to be looked for past them: a
         # statement whose table went unread is one whose columns go unencrypted.
         # REPLACE writes exactly like INSERT does, so it is read the same way.
-        INSERT_START = /\b(?:INSERT|REPLACE)\s+(?:(?:LOW_PRIORITY|HIGH_PRIORITY|DELAYED)\s+)?(?:IGNORE\s+)?INTO\s+/i
+        INSERT_START = /#{WORD_BOUNDARY}(?:INSERT|REPLACE)\s+(?:(?:LOW_PRIORITY|HIGH_PRIORITY|DELAYED)\s+)?(?:IGNORE\s+)?INTO\s+/i
         # Whitespace runs are possessive so they cannot be given back to a following +(.*?)+, which
         # would make UPDATE_REFERENCES quadratic on an UPDATE with a long run of whitespace and no SET.
-        UPDATE_START = /\bUPDATE\s++(?:LOW_PRIORITY\s++)?(?:IGNORE\s++)?/i
+        UPDATE_START = /#{WORD_BOUNDARY}UPDATE\s++(?:LOW_PRIORITY\s++)?(?:IGNORE\s++)?/i
 
         INSERT_INTO  = /#{INSERT_START}#{IDENTIFIER_CAP}/i
         UPDATE_TABLE = /#{UPDATE_START}#{IDENTIFIER_CAP}/i
-        DELETE_FROM  = /\bDELETE\s+FROM\s+#{IDENTIFIER_CAP}/i
-        CREATE_TABLE = /\bCREATE\s+(?:TEMPORARY\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?#{IDENTIFIER_CAP}/i
-        DROP_TABLE   = /\bDROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?#{IDENTIFIER_CAP}/i
+        DELETE_FROM  = /#{WORD_BOUNDARY}DELETE\s+FROM\s+#{IDENTIFIER_CAP}/i
+        CREATE_TABLE = /#{WORD_BOUNDARY}CREATE\s+(?:TEMPORARY\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?#{IDENTIFIER_CAP}/i
+        DROP_TABLE   = /#{WORD_BOUNDARY}DROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?#{IDENTIFIER_CAP}/i
 
         # Everything an UPDATE names between its keyword and its SET clause: one table reference, or
         # several when it writes more than one table.
-        UPDATE_REFERENCES  = /#{UPDATE_START}(.*?)\bSET\b/im
+        UPDATE_REFERENCES  = /#{UPDATE_START}(.*?)#{WORD_BOUNDARY}SET#{WORD_BOUNDARY}/im
         # What one table reference is joined to the next with. STRAIGHT_JOIN is spelled out because
         # there is no word boundary in front of the JOIN inside it.
-        JOIN_KEYWORD       = /\bSTRAIGHT_JOIN\b|\bJOIN\b/i
+        JOIN_KEYWORD       = /#{WORD_BOUNDARY}STRAIGHT_JOIN#{WORD_BOUNDARY}|#{WORD_BOUNDARY}JOIN#{WORD_BOUNDARY}/i
         # The table a reference begins with, whatever follows it: an alias, an index hint, an ON
         # condition.
         LEADING_IDENTIFIER = /\A\s*#{IDENTIFIER_CAP}/
@@ -67,20 +78,21 @@ module AwsAdvancedRubyDriverWrapper
         # at the end of the text. Matched against a copy with every quoted literal and comment blanked
         # (see +mask_non_code+), so a +WHERE+ or +;+ that is only part of a string value or a comment
         # does not end the clause early; the offsets it reports still index the original text.
-        SET_CLAUSE     = /\bSET\b([^;]+?)(?:\bWHERE\b|\z)/im
+        SET_CLAUSE     = /#{WORD_BOUNDARY}SET#{WORD_BOUNDARY}([^;]+?)(?:#{WORD_BOUNDARY}WHERE#{WORD_BOUNDARY}|\z)/im
         VALUES_CLAUSE  = /\A\s*VALUES?\s*/i
-        ON_DUPLICATE   = /\AON\s+DUPLICATE\s+KEY\s+UPDATE\b/i
+        ON_DUPLICATE   = /\AON\s+DUPLICATE\s+KEY\s+UPDATE#{WORD_BOUNDARY}/i
         ASSIGNMENT     = /\A#{IDENTIFIER_CAP}\s*=\s*(.+)\z/m
         NULL_VALUE     = /\ANULL\z/i
         # The body of a WHERE clause, ended at the first trailing-clause keyword or at the end of the
         # text. Like SET_CLAUSE, matched against a blanked copy so a keyword that is only part of a
         # string value or a comment - +WHERE note = 'a ORDER BY b'+ - does not end the clause early.
         WHERE_CLAUSE   = /
-          \bWHERE\b([^;]+?)
-          (?:\bGROUP\s+BY\b|\bHAVING\b|\bORDER\s+BY\b|\bLIMIT\b|
-             \bFOR\s+(?:UPDATE|SHARE|NO\s+KEY\s+UPDATE|KEY\s+SHARE)\b|\z)
+          #{WORD_BOUNDARY}WHERE#{WORD_BOUNDARY}([^;]+?)
+          (?:#{WORD_BOUNDARY}GROUP\s+BY#{WORD_BOUNDARY}|#{WORD_BOUNDARY}HAVING#{WORD_BOUNDARY}|
+             #{WORD_BOUNDARY}ORDER\s+BY#{WORD_BOUNDARY}|#{WORD_BOUNDARY}LIMIT#{WORD_BOUNDARY}|
+             #{WORD_BOUNDARY}FOR\s+(?:UPDATE|SHARE|NO\s+KEY\s+UPDATE|KEY\s+SHARE)#{WORD_BOUNDARY}|\z)
         /imx
-        FOR_UPDATE = /\bFOR\s+(?:UPDATE|SHARE|NO\s+KEY\s+UPDATE|KEY\s+SHARE)\b/i
+        FOR_UPDATE = /#{WORD_BOUNDARY}FOR\s+(?:UPDATE|SHARE|NO\s+KEY\s+UPDATE|KEY\s+SHARE)#{WORD_BOUNDARY}/i
 
         # Captured column-name group per alternative: 1 = BETWEEN col (2 = BETWEEN sentinel),
         # 3 = +col OP ?+, 4 = +? OP col+ (the parameter on the left), 5 = IN col, 6 = LIKE col.
@@ -97,15 +109,15 @@ module AwsAdvancedRubyDriverWrapper
           (#{IDENTIFIER_NC})\s+(?:NOT\s+)?LIKE\s*\?
         /imx
 
-        FROM_TABLE     = /\bFROM\s+#{IDENTIFIER_CAP}/i
-        JOIN_TABLE     = /\bJOIN\s+#{IDENTIFIER_CAP}/i
+        FROM_TABLE     = /#{WORD_BOUNDARY}FROM\s+#{IDENTIFIER_CAP}/i
+        JOIN_TABLE     = /#{WORD_BOUNDARY}JOIN\s+#{IDENTIFIER_CAP}/i
 
-        SELECT_KEYWORD = /\ASELECT\b/
-        INSERT_KEYWORD = /\A(?:INSERT|REPLACE)\b/
-        UPDATE_KEYWORD = /\AUPDATE\b/
-        DELETE_KEYWORD = /\ADELETE\b/
-        CREATE_KEYWORD = /\ACREATE\b/
-        DROP_KEYWORD   = /\ADROP\b/
+        SELECT_KEYWORD = /\ASELECT#{WORD_BOUNDARY}/
+        INSERT_KEYWORD = /\A(?:INSERT|REPLACE)#{WORD_BOUNDARY}/
+        UPDATE_KEYWORD = /\AUPDATE#{WORD_BOUNDARY}/
+        DELETE_KEYWORD = /\ADELETE#{WORD_BOUNDARY}/
+        CREATE_KEYWORD = /\ACREATE#{WORD_BOUNDARY}/
+        DROP_KEYWORD   = /\ADROP#{WORD_BOUNDARY}/
 
         # Whitespace in front of a statement, which includes what any comment in front of it was
         # blanked to (see +analyze+). Query instrumentation and ORMs prepend a comment routinely, and
@@ -129,8 +141,15 @@ module AwsAdvancedRubyDriverWrapper
         # @param server_version [Integer, nil] the version of the server the statement is sent to, as
         #   MySQL numbers it, which decides whether a versioned +/*!+ comment is part of the statement
         def analyze(sql, server_version: nil)
+          sql = SqlEncoding.inspectable(sql)
           return QueryAnalysis.unknown unless sql.is_a?(String) && !sql.strip.empty?
 
+          # The statement is read as a binary copy of its UTF-8 text (see MysqlText), and the names
+          # found in it are converted back to UTF-8.
+          utf8_names(analyze_bytes(sql.b, server_version))
+        end
+
+        def analyze_bytes(sql, server_version)
           # A comment can sit anywhere whitespace can - between a keyword and its table, inside a
           # column list, next to a placeholder - so every pattern below reads the text with its
           # comments blanked out, and every scan of it below looks for literals alone.
@@ -151,6 +170,28 @@ module AwsAdvancedRubyDriverWrapper
           else
             QueryAnalysis.unknown
           end
+        end
+
+        # The analysis with every table and column name it holds, read from the binary copy, as UTF-8.
+        # A name is cut from the text at ASCII quotes, dots, commas and whitespace, so it is always
+        # whole characters.
+        def utf8_names(analysis)
+          analysis.with(
+            tables: analysis.tables.map { |table| utf8(table) }.freeze,
+            write_columns: utf8_columns(analysis.write_columns),
+            where_columns: utf8_columns(analysis.where_columns),
+            unbound_write_columns: utf8_columns(analysis.unbound_write_columns)
+          )
+        end
+
+        def utf8_columns(columns)
+          columns.map do |column|
+            column.with(table_name: utf8(column.table_name), column_name: utf8(column.column_name))
+          end.freeze
+        end
+
+        def utf8(name)
+          name&.dup&.force_encoding(Encoding::UTF_8)
         end
 
         # A statement with whatever precedes its keyword taken off.
@@ -174,9 +215,10 @@ module AwsAdvancedRubyDriverWrapper
         #   taken apart
         def cte_tail(text)
           rest = text.sub(CTE_START, '')
+          return nil if unclosed_literal?(rest)
 
           loop do
-            rest = rest.sub(LEADING_NOISE, '')
+            rest = skip_noise(rest)
             name = CTE_NAME.match(rest)
             return nil unless name
 
@@ -204,6 +246,21 @@ module AwsAdvancedRubyDriverWrapper
         def skip_group(text)
           _group, rest = balanced_group(text)
           rest&.lstrip
+        end
+
+        # The text with any leading whitespace taken off. Sliced off rather than substituted, so the
+        # rest of the text is not copied.
+        def skip_noise(text)
+          noise = LEADING_NOISE.match(text)
+          noise ? text[noise.end(0)..] : text
+        end
+
+        # Whether a quoted literal in the text is never closed. Taking a list of groups apart reads
+        # nothing of it when one is, since a quote that does not close means the text is not read
+        # the way the server reads it. This is checked once for the whole list rather than for what
+        # is left of it after each group.
+        def unclosed_literal?(text)
+          !MysqlText.each_segment(text, comments: false) { |*| nil }.nil?
         end
 
         def extract_select(sql)
@@ -476,16 +533,22 @@ module AwsAdvancedRubyDriverWrapper
 
           cols = []
           pos = 0
+          # The placeholders before each predicate are counted from where the previous one ended, not
+          # from the start of the clause, so each part of the clause is counted once.
+          preceding = 0
           while (m = WHERE_PATTERN.match(where_body, pos))
+            preceding += masked_body[pos...m.begin(0)].count('?')
             pos = m.end(0)
             # Groups: 1=BETWEEN col, 2=BETWEEN sentinel, 3=+col OP ?+, 4=+? OP col+, 5=IN col, 6=LIKE col
             col = strip_quotes((m[1] || m[3] || m[4] || m[5] || m[6]).to_s)
-            index = base + masked_body[0...m.begin(0)].count('?')
+            index = base + preceding
             # One entry per bound parameter the predicate consumes: one for +=+ or +LIKE+, two for a
             # +BETWEEN+, and one per placeholder for an +IN (?, ?, ...)+.
-            masked_body[m.begin(0)...m.end(0)].count('?').times do |offset|
+            consumed = masked_body[m.begin(0)...m.end(0)].count('?')
+            consumed.times do |offset|
               cols << ColumnInfo.new(table_name: nil, column_name: col, parameter_index: index + offset)
             end
+            preceding += consumed
           end
           cols.freeze
         end
@@ -522,6 +585,8 @@ module AwsAdvancedRubyDriverWrapper
           return [nil, nil] unless text.to_s.match?(VALUES_CLAUSE)
 
           rest = text.sub(VALUES_CLAUSE, '')
+          return [nil, nil] if unclosed_literal?(rest)
+
           rows = []
           loop do
             body, rest = balanced_group(rest)
@@ -540,7 +605,8 @@ module AwsAdvancedRubyDriverWrapper
           [rows, rest]
         end
 
-        # Splits a leading +(...)+ off the text.
+        # Splits a leading +(...)+ off the text. Only the group itself is read, so a caller taking a
+        # list of groups apart checks the list for an unclosed literal first (see +unclosed_literal?+).
         #
         # @return [Array(String, String)] what was inside the parentheses and what follows it, or a
         #   pair of nils when the text does not begin with a balanced group
@@ -548,20 +614,8 @@ module AwsAdvancedRubyDriverWrapper
           group = text.lstrip
           return [nil, nil] unless group.start_with?('(')
 
-          depth = 0
-          closed_at = nil
-          unclosed = MysqlText.each_code_char(group, comments: false) do |char, index|
-            next if closed_at
-
-            # No else: only parentheses affect the depth, so every other character is ignored.
-            case char
-            when '(' then depth += 1
-            when ')'
-              depth -= 1
-              closed_at = index if depth.zero?
-            end
-          end
-          return [nil, nil] if unclosed || closed_at.nil?
+          closed_at = MysqlText.group_close(group, 0)
+          return [nil, nil] if closed_at.nil?
 
           [group[1...closed_at], group[(closed_at + 1)..]]
         end
@@ -604,7 +658,7 @@ module AwsAdvancedRubyDriverWrapper
         # found here with a pattern slices the original text exactly, while a keyword or terminator
         # that was only part of a string value or a comment is no longer there to be found.
         def mask_non_code(text)
-          masked = ' ' * text.length
+          masked = (' ' * text.length).force_encoding(text.encoding)
           MysqlText.each_code_char(text, comments: false) { |char, index| masked[index] = char }
           masked
         end
