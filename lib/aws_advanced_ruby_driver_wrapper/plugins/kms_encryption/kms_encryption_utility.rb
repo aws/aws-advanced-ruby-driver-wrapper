@@ -415,11 +415,11 @@ module AwsAdvancedRubyDriverWrapper
             end
             # Whether we won or lost the CAS, the manager was freshly started — start already
             # refreshed the cache, so no additional refresh is needed.
-          else
+          elsif @config.metadata_cache_enabled
             # Manager was started by a previous connection. Refresh so this connection sees
             # key_storage.master_key_arn as it stands now (e.g. after a key rotation).
             # Skipped when caching is disabled: every individual lookup already goes to the DB.
-            existing_manager.refresh if @config.metadata_cache_enabled
+            existing_manager.refresh
           end
 
           @schema_validator = SchemaValidator.new(@config.metadata_schema, @sql_runner)

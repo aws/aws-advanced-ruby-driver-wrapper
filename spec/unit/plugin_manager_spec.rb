@@ -492,7 +492,8 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Services::PluginManager do
     container = AwsAdvancedRubyDriverWrapper::Services::ServiceContainer.new
     connection_service = double('ConnectionService', wrapper_props: wrapper_props, driver_props: Concurrent::Map.new,
                                                      current_host_info: nil)
-    driver_dialect = double('DriverDialect', network_bound_methods: Set['connect'], database_property_key: :database, user_property_key: :user)
+    driver_dialect = double('DriverDialect', network_bound_methods: Set['connect'], database_property_key: :database,
+                                             user_property_key: :user)
     dialect_service = double('DialectService', driver_dialect: driver_dialect)
     container.connection_service = connection_service
     container.dialect_service = dialect_service
