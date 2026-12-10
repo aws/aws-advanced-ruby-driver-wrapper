@@ -83,6 +83,7 @@ module AwsAdvancedRubyDriverWrapper
   def self.after_fork
     Plugins::BlueGreen::BlueGreenPlugin.release_providers_after_fork
     Plugins::SecretsManagerPlugin.release_pending_refreshes_after_fork if defined?(Plugins::SecretsManagerPlugin)
+    Plugins::Encryption::KmsEncryptionUtility.release_after_fork if defined?(Plugins::Encryption::KmsEncryptionUtility)
     return unless defined?(Services::CoreServices)
 
     Services::CoreServices.monitor_service.restart_after_fork
