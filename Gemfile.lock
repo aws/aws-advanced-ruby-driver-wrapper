@@ -1,7 +1,7 @@
 PATH
   remote: .
   specs:
-    aws_advanced_ruby_driver_wrapper (1.1.0)
+    aws_advanced_ruby_driver_wrapper (1.2.0)
       bigdecimal
       concurrent-ruby (~> 1.3, >= 1.3.7)
       logger
@@ -277,7 +277,7 @@ CHECKSUMS
   aws-sdk-rds (1.339.0) sha256=f6861a673af9d89901cd526c2fef0588541c9bdd83837e27a465217847e7c159
   aws-sdk-secretsmanager (1.149.0) sha256=42179a05cb3080a9ce4baedbe6a01980529b6c7a8c6170614ce083bbc104bb1d
   aws-sigv4 (1.12.1) sha256=6973ff95cb0fd0dc58ba26e90e9510a2219525d07620c8babeb70ef831826c00
-  aws_advanced_ruby_driver_wrapper (1.1.0)
+  aws_advanced_ruby_driver_wrapper (1.2.0)
   base64 (0.3.0) sha256=27337aeabad6ffae05c265c450490628ef3ebd4b67be58257393227588f5a97b
   benchmark-ips (2.15.1) sha256=07a1a9f3c6105ecaf68c174fc3fbcddd71a0e9ada6236ae03093a0dcfd812d59
   bigdecimal (4.1.3) sha256=61ebe1e5e559bdc3cc6f2c0ee7f427321fc838f59611c294356eb04d6e21cf66

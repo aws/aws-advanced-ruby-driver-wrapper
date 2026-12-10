@@ -58,4 +58,4 @@ from the updated source after the PRs are merged.
 
 | Major Version | Latest Minor Version | Status      | Initial Release | Maintenance Window Start | Maintenance Window End |
 |---------------|----------------------|-------------|-----------------|--------------------------|------------------------|
-| 1             | 1.1.0                | Current     | October 5, 2026 | N/A                      | N/A                    |
+| 1             | 1.2.0                | Current     | October 5, 2026 | N/A                      | N/A                    |
