@@ -157,7 +157,7 @@ module AwsAdvancedRubyDriverWrapper
           def release_shared(config, shared_resources)
             @shared_registry_lock.synchronize do
               should_shutdown = shared_resources.release
-              @shared_registry.delete(config) if should_shutdown
+              @shared_registry.delete(config) if should_shutdown && @shared_registry[config].equal?(shared_resources)
               should_shutdown
             end
           end
@@ -182,7 +182,7 @@ module AwsAdvancedRubyDriverWrapper
           def release_shared_metadata(metadata_key, shared_metadata)
             @metadata_registry_lock.synchronize do
               should_shutdown = shared_metadata.release
-              @metadata_registry.delete(metadata_key) if should_shutdown
+              @metadata_registry.delete(metadata_key) if should_shutdown && @metadata_registry[metadata_key].equal?(shared_metadata)
               should_shutdown
             end
           end
