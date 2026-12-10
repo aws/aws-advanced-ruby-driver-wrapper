@@ -265,8 +265,13 @@ module AwsAdvancedRubyDriverWrapper
         return if hosts.nil? || @stop_instance_monitors
 
         hosts.first(@max_instance_monitors).each do |host_info|
-          spawn_instance_monitor(host_info) unless @instance_monitors.key?(host_info.host) ||
-                                                   @instance_monitors.size >= @max_instance_monitors
+          existing = @instance_monitors[host_info.host]
+          next if existing&.alive?
+
+          @instance_monitors.delete(host_info.host) if existing
+          next if @instance_monitors.size >= @max_instance_monitors
+
+          spawn_instance_monitor(host_info)
         end
       end
 
@@ -387,8 +392,6 @@ module AwsAdvancedRubyDriverWrapper
       def attempt_host_connection(host_info, attempts)
         internal_connect(host_info)
       rescue StandardError => e
-        raise if @service_container.dialect_service.login_error?(e)
-
         logger.debug("[#{@cluster_id}] Connection to #{host_info.host} failed: #{e.message}")
         sleep(calculate_backoff(attempts))
         nil
