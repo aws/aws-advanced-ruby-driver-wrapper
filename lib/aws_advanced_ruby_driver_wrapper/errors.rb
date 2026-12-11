@@ -92,5 +92,10 @@ module AwsAdvancedRubyDriverWrapper
     class PluginConflictError < AwsError; end
     class BlueGreenTimeoutError < AwsError; end
     class BlueGreenSwitchoverError < AwsError; end
+
+    # Raised when a connection that must be to the writer reached a reader, typically because DNS still points
+    # at the old writer after a failover, and could not be redirected to the writer instance. The reader
+    # connection has been closed. Retrying once DNS has caught up can succeed.
+    class StaleDnsError < AwsError; end
   end
 end

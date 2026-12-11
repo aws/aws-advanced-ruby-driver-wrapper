@@ -633,6 +633,114 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::FailoverPlugin do
         result = plugin.connect(writer_cluster_host, props, true, pipeline_callable)
         expect(result).to eq(new_connection)
       end
+
+      it 'closes the reader connection when the writer is not in the allowed hosts' do
+        allow(host_service).to receive(:hosts).and_return([reader_host])
+        expect(driver_dialect).to receive(:close_connection).with(connection)
+        expect { plugin.connect(writer_cluster_host, props, true, pipeline_callable) }
+          .to raise_error(AwsAdvancedRubyDriverWrapper::Errors::AwsError, /not in allowed hosts/)
+      end
+    end
+
+    context 'when the host is a custom domain or an IP address' do
+      let(:custom_domain_host) do
+        AwsAdvancedRubyDriverWrapper::Host::HostInfo.new(host: 'db.example.internal', port: '5432', role: host_role::WRITER)
+      end
+
+      before do
+        allow(connection_service).to receive(:initial_host_info).and_return(custom_domain_host)
+        allow(db_dialect).to receive(:host_role).with(connection).and_return(host_role::READER)
+        allow(host_service).to receive(:all_hosts).and_return([writer_host, reader_host])
+      end
+
+      context 'with failover_mode explicitly set to strict_writer' do
+        before { props[:failover_mode] = 'strict_writer' }
+
+        it 'returns the connection when it is to the writer' do
+          allow(db_dialect).to receive(:host_role).with(connection).and_return(host_role::WRITER)
+          expect(host_service).to receive(:refresh_host_list)
+          expect(plugin.connect(custom_domain_host, props, true, pipeline_callable)).to eq(connection)
+          expect(db_dialect).to have_received(:host_role).with(connection)
+        end
+
+        it 'redirects to the writer instance when the host resolves to a reader' do
+          expect(plugin_manager).to receive(:connect).with(writer_host, props, false, plugin_to_skip: plugin)
+          expect(driver_dialect).to receive(:close_connection).with(connection)
+          expect(connection_service).to receive(:initial_host_info=).with(writer_host)
+          expect(plugin.connect(custom_domain_host, props, true, pipeline_callable)).to eq(new_connection)
+        end
+
+        it 'verifies an IP address host' do
+          ip_host = AwsAdvancedRubyDriverWrapper::Host::HostInfo.new(host: '10.0.0.12', port: '5432')
+          allow(connection_service).to receive(:initial_host_info).and_return(ip_host)
+          expect(plugin_manager).to receive(:connect).with(writer_host, props, false, plugin_to_skip: plugin)
+          expect(driver_dialect).to receive(:close_connection).with(connection)
+          expect(plugin.connect(ip_host, props, true, pipeline_callable)).to eq(new_connection)
+          expect(db_dialect).to have_received(:host_role).with(connection)
+        end
+
+        it 'raises and closes the connection when the topology only knows the host itself as the writer' do
+          other_case = AwsAdvancedRubyDriverWrapper::Host::HostInfo.new(host: 'DB.Example.Internal', port: '5432',
+                                                                        role: host_role::WRITER)
+          allow(host_service).to receive(:all_hosts).and_return([other_case])
+          expect(plugin_manager).not_to receive(:connect)
+          expect(driver_dialect).to receive(:close_connection).with(connection)
+          expect { plugin.connect(custom_domain_host, props, true, pipeline_callable) }
+            .to raise_error(AwsAdvancedRubyDriverWrapper::Errors::StaleDnsError, /db\.example\.internal resolved to a reader/)
+        end
+
+        context 'when cluster_instance_host_pattern is missing' do
+          let(:host_list_provider) { double('host_list_provider', instance_host_pattern_missing?: true) }
+
+          it 'raises without redirecting to the bare instance identifier, naming the missing setting' do
+            expect(plugin_manager).not_to receive(:connect)
+            expect(driver_dialect).to receive(:close_connection).with(connection)
+            expect { plugin.connect(custom_domain_host, props, true, pipeline_callable) }
+              .to raise_error(AwsAdvancedRubyDriverWrapper::Errors::StaleDnsError, /cluster_instance_host_pattern/)
+          end
+        end
+
+        it 'closes the reader connection when connecting to the writer instance fails' do
+          allow(plugin_manager).to receive(:connect).and_raise(StandardError, 'connect failed')
+          expect(driver_dialect).to receive(:close_connection).with(connection)
+          expect { plugin.connect(custom_domain_host, props, true, pipeline_callable) }
+            .to raise_error(StandardError, 'connect failed')
+        end
+
+        context 'with enable_connect_failover' do
+          before { props[:enable_connect_failover] = true }
+
+          it 'redirects to the writer instance when the host resolves to a reader' do
+            expect(plugin_manager).to receive(:connect).with(writer_host, props, false, plugin_to_skip: plugin)
+            expect(plugin.connect(custom_domain_host, props, true, pipeline_callable)).to eq(new_connection)
+          end
+        end
+
+        it 'does not verify an RDS instance endpoint' do
+          allow(connection_service).to receive(:initial_host_info).and_return(writer_host)
+          expect(plugin.connect(writer_host, props, true, pipeline_callable)).to eq(connection)
+          expect(db_dialect).not_to have_received(:host_role)
+        end
+      end
+
+      context 'without an explicit failover_mode' do
+        it 'returns the connection without verification, even though the inferred mode is strict_writer' do
+          expect(plugin.connect(custom_domain_host, props, true, pipeline_callable)).to eq(connection)
+          expect(plugin.send(:instance_variable_get, :@failover_mode)).to eq(failover_mode::STRICT_WRITER)
+          expect(db_dialect).not_to have_received(:host_role)
+        end
+      end
+
+      %w[strict_reader reader_or_writer].each do |mode|
+        context "with failover_mode explicitly set to #{mode}" do
+          before { props[:failover_mode] = mode }
+
+          it 'returns the connection without verification' do
+            expect(plugin.connect(custom_domain_host, props, true, pipeline_callable)).to eq(connection)
+            expect(db_dialect).not_to have_received(:host_role)
+          end
+        end
+      end
     end
   end
 

@@ -24,6 +24,7 @@ require_relative '../services/host_service'
 require_relative '../utils/accessible_regions'
 require_relative '../utils/rds_utils'
 require_relative '../utils/rds_url_type'
+require_relative 'failover_mode'
 
 module AwsAdvancedRubyDriverWrapper
   module Plugins
@@ -75,11 +76,16 @@ module AwsAdvancedRubyDriverWrapper
         substitution_strategy = determine_substitution_strategy(url_type, classification)
         role_to_verify = determine_role_to_verify(url_type, classification, substitution_strategy)
 
-        # Only cluster-type endpoints are candidates for substitution/verification. Anything else
-        # (instance, proxy, IP, custom domain, ...) connects directly to the provided URL.
-        return pipeline_callable.call unless cluster_url?(url_type)
+        if cluster_url?(url_type)
+          return connect_with_retry(host_info, url_type, substitution_strategy, role_to_verify, driver_props, pipeline_callable)
+        end
 
-        connect_with_retry(host_info, url_type, substitution_strategy, role_to_verify, driver_props, pipeline_callable)
+        # Only cluster-type endpoints are candidates for substitution. A host the wrapper can't classify (IP, custom
+        # domain, ...) may still have its role verified; any other endpoint connects directly to the provided URL.
+        role_to_verify = unclassified_host_role_to_verify(host_info, url_type, role_to_verify)
+        return pipeline_callable.call if role_to_verify.nil?
+
+        connect_with_retry(host_info, url_type, :none, role_to_verify, driver_props, pipeline_callable)
       end
 
       private
@@ -88,6 +94,7 @@ module AwsAdvancedRubyDriverWrapper
         deadline = monotonic_time + @retry_timeout_sec
         conn = nil
         success = false
+        stale_dns_error = nil
 
         begin
           while monotonic_time < deadline
@@ -148,6 +155,15 @@ module AwsAdvancedRubyDriverWrapper
                 next
               end
 
+              # A plugin further down the pipeline found a reader where the writer is expected and couldn't
+              # redirect it. Retry, since DNS may catch up before the deadline.
+              if e.is_a?(Errors::StaleDnsError) && role_to_verify == Host::HostRole::WRITER
+                stale_dns_error = e
+                logger.debug("#{e.message}; retrying")
+                sleep(@retry_interval_sec)
+                next
+              end
+
               raise
             end
           end
@@ -155,9 +171,12 @@ module AwsAdvancedRubyDriverWrapper
           close_connection(conn) unless success
         end
 
-        raise Errors::AwsError,
-              "Initial connection strategy timed out after #{@retry_timeout_sec}s. " \
-              "Substitution: #{substitution_strategy}, verification: #{role_to_verify}"
+        timeout_message = "Initial connection strategy timed out after #{@retry_timeout_sec}s. " \
+                          "Substitution: #{substitution_strategy}, verification: #{role_to_verify}"
+        # Keep the cause, which may say how to fix the configuration, when the last attempts found stale DNS.
+        raise Errors::StaleDnsError, "#{timeout_message}. #{stale_dns_error.message}" if stale_dns_error
+
+        raise Errors::AwsError, timeout_message
       end
 
       def resolve_candidate_host(original_host_info, url_type, substitution_strategy)
@@ -255,6 +274,21 @@ module AwsAdvancedRubyDriverWrapper
         # :none is the explicit "skip verification" sentinel; normalize it to nil, which
         # connect_with_retry treats as "no role to verify".
         role == :none ? nil : role
+      end
+
+      # The role to verify on a host that isn't a cluster endpoint, or nil to connect without verification.
+      # Only a host the wrapper can't classify, such as a custom domain or an IP address, is verified. It may be
+      # a CNAME for a writer cluster endpoint whose DNS briefly points at the old writer after a failover, so an
+      # explicit failover_mode of strict_writer verifies the writer role. An explicit
+      # INITIAL_CONNECTION_VERIFY_ROLE takes precedence, and its 'none' turns this plugin's verification off
+      # (the failover plugin still verifies the writer role on its own).
+      #
+      # @param explicit_role [Symbol, nil] the normalized role from #determine_role_to_verify
+      def unclassified_host_role_to_verify(host_info, url_type, explicit_role)
+        return nil if url_type.rds? || !host_info&.host_specified?
+        return explicit_role if @explicit_verify_role
+
+        Host::HostRole::WRITER if @explicit_strict_writer
       end
 
       def resolve_verify_role(url_type, classification, substitution_strategy)
@@ -362,6 +396,16 @@ module AwsAdvancedRubyDriverWrapper
 
         raw_inactive_verify_role = PropertyDefinition::INITIAL_CONNECTION_INACTIVE_VERIFY_ROLE.get(props)
         @inactive_verify_role = raw_inactive_verify_role && parse_inactive_verify_role_value(raw_inactive_verify_role)
+
+        @explicit_strict_writer = explicit_strict_writer?(props)
+      end
+
+      # failover_mode belongs to the failover plugin, which validates it. An invalid value is not this plugin's
+      # to reject, so it is treated as not set.
+      def explicit_strict_writer?(props)
+        FailoverMode.from_value(PropertyDefinition::FAILOVER_MODE.get(props)) == FailoverMode::STRICT_WRITER
+      rescue ArgumentError
+        false
       end
 
       def parse_inactive_substitution_value(value)
