@@ -40,6 +40,9 @@ require 'aws_advanced_ruby_driver_wrapper/active_record/aws_postgresql_adapter'
 #   * AwsPostgreSQLAdapter / AwsMySQL2Adapter#translate_exception re-raises FailoverSuccessError so
 #     the calling query still sees it, but first runs configure_connection against the new physical
 #     connection; FailoverFailedError is translated to ActiveRecord::ConnectionFailed.
+#   * A query ActiveRecord marks safe to repeat (allow_retry, e.g. find or an Arel-built read) is re-run on
+#     the new connection after FailoverSuccessError instead of raising, unless a transaction was open. Raw
+#     SQL strings are not marked retryable, so the tests that expect FailoverSuccessError use them.
 RSpec.describe 'Failover (ActiveRecord)', :integration,
                features: [Integration::TestEnvironmentFeatures::FAILOVER_SUPPORTED],
                deployments: [Integration::DatabaseEngineDeployment::AURORA],
@@ -132,6 +135,17 @@ RSpec.describe 'Failover (ActiveRecord)', :integration,
     conn.select_value(Integration::RdsTestUtility.instance_id_query(env.engine)).to_s
   end
 
+  # Records each error ActiveRecord asks the adapter about, with whether the adapter found it retryable. A query
+  # that succeeds across a failover proves nothing on its own: the failover could have happened while ActiveRecord
+  # checked the connection before the query. An entry here shows the query itself raised the error and was re-run.
+  def record_retry_decisions(adapter)
+    decisions = []
+    allow(adapter).to receive(:retryable_query_error?).and_wrap_original do |original, error|
+      original.call(error).tap { |retryable| decisions << [error.class, retryable] }
+    end
+    decisions
+  end
+
   after do
     ActiveRecord::Base.connection_handler.clear_all_connections!
   end
@@ -202,15 +216,72 @@ RSpec.describe 'Failover (ActiveRecord)', :integration,
       # A query with binds, which ActiveRecord prepares once and then reuses by statement name.
       expect(model.find(1).val).to eq('value1')
 
+      decisions = record_retry_decisions(conn)
       rds_util.crash_instance(current_writer)
-      expect { model.find(1) }.to raise_error(AwsAdvancedRubyDriverWrapper::Errors::FailoverSuccessError)
 
-      # The statement prepared before failover existed only on the old physical connection. The same
-      # query must be prepared again on the new writer rather than failing on every later attempt.
-      3.times { expect(model.find(1).val).to eq('value1') }
+      # find is safe to repeat, so the query interrupted by the failover is re-run on the new writer instead of
+      # raising FailoverSuccessError.
+      expect(model.find(1).val).to eq('value1')
+      expect(decisions).to include([AwsAdvancedRubyDriverWrapper::Errors::FailoverSuccessError, true])
+      # The statement prepared before failover existed only on the old physical connection. It is prepared again
+      # on the new writer rather than failing on every later attempt.
+      2.times { expect(model.find(1).val).to eq('value1') }
       expect(Integration::RetryHelper.verify_writer(rds_util, current_instance_id)).to be true
     ensure
       ActiveRecord::Base.connection.execute('DROP TABLE IF EXISTS ar_test_failover_prepared')
+    end
+
+    it 're-runs a read ActiveRecord marks safe to repeat on the new writer instead of raising',
+       features: [Integration::TestEnvironmentFeatures::NETWORK_OUTAGES_ENABLED] do
+      enable_on_num_instances(min_instances: 2)
+
+      establish_failover_connection(host: proxy_info.cluster_endpoint, port: proxy_info.cluster_endpoint_port)
+      conn = ActiveRecord::Base.connection
+      conn.execute('DROP TABLE IF EXISTS ar_test_failover_retry')
+      conn.execute('CREATE TABLE ar_test_failover_retry (id int not null primary key, val varchar(255) not null)')
+      conn.execute("INSERT INTO ar_test_failover_retry VALUES (1, 'value1')")
+      model = Class.new(ActiveRecord::Base) { self.table_name = 'ar_test_failover_retry' }
+      expect(model.where(id: 1).pick(:val)).to eq('value1')
+      physical_before = physical_connection(conn.instance_variable_get(:@raw_connection))
+      decisions = record_retry_decisions(conn)
+
+      rds_util.crash_instance(current_writer)
+
+      # An Arel-built read is retryable, so the caller sees its result rather than FailoverSuccessError.
+      expect(model.where(id: 1).pick(:val)).to eq('value1')
+      expect(decisions).to include([AwsAdvancedRubyDriverWrapper::Errors::FailoverSuccessError, true])
+      expect(physical_connection(conn.instance_variable_get(:@raw_connection))).not_to be(physical_before)
+      expect(Integration::RetryHelper.verify_writer(rds_util, current_instance_id)).to be true
+    ensure
+      ActiveRecord::Base.connection.execute('DROP TABLE IF EXISTS ar_test_failover_retry')
+    end
+
+    it 'raises TransactionStateUnknownError for a retryable read inside a transaction lost with the old writer',
+       features: [Integration::TestEnvironmentFeatures::NETWORK_OUTAGES_ENABLED] do
+      enable_on_num_instances(min_instances: 2)
+
+      initial_writer_instance = proxy_info.instances.first
+      establish_failover_connection(host: initial_writer_instance.host, port: initial_writer_instance.port)
+      conn = ActiveRecord::Base.connection
+      conn.execute('DROP TABLE IF EXISTS ar_test_failover_retry_tx')
+      conn.execute('CREATE TABLE ar_test_failover_retry_tx (id int not null primary key, val varchar(255) not null)')
+      model = Class.new(ActiveRecord::Base) { self.table_name = 'ar_test_failover_retry_tx' }
+
+      # Re-running the read on the new writer would run it outside the transaction while the block went on
+      # as if the transaction were still open. The wrapper saw the INSERT open the transaction, so it raises
+      # TransactionStateUnknownError, which Active Record never re-runs, even for a query safe to repeat.
+      expect do
+        conn.transaction do
+          conn.execute("INSERT INTO ar_test_failover_retry_tx VALUES (1, 'value1')")
+          rds_util.crash_instance(current_writer)
+          model.where(id: 1).pick(:val)
+        end
+      end.to raise_error(AwsAdvancedRubyDriverWrapper::Errors::TransactionStateUnknownError)
+
+      expect(Integration::RetryHelper.verify_writer(rds_util, current_instance_id)).to be true
+      expect(model.where(id: 1).count).to eq(0)
+    ensure
+      ActiveRecord::Base.connection.execute('DROP TABLE IF EXISTS ar_test_failover_retry_tx')
     end
 
     it 'raises TransactionStateUnknownError and loses the open transaction when failover happens mid-transaction',

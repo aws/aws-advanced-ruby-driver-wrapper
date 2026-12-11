@@ -19,10 +19,13 @@ require_relative '../trilogy'
 require_relative '../errors'
 require_relative 'type_adapter_alias'
 require_relative 'aws_connection_handler'
+require_relative 'aws_retryable_query_errors'
 
 module ActiveRecord
   module ConnectionAdapters
     class AwsTrilogyAdapter < TrilogyAdapter
+      include AwsRetryableQueryErrors
+
       # Connects as the parent adapter does, through the wrapper instead of trilogy itself: the ssl_mode
       # name is turned into the constant trilogy reads, and the whole config is passed on, since the
       # wrapper takes its own properties out and trilogy ignores the ActiveRecord-only keys.
