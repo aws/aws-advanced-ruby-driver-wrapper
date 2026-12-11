@@ -24,7 +24,6 @@ require_relative '../services/host_service'
 require_relative '../utils/accessible_regions'
 require_relative '../utils/rds_utils'
 require_relative '../utils/rds_url_type'
-require_relative 'failover_mode'
 
 module AwsAdvancedRubyDriverWrapper
   module Plugins
@@ -277,18 +276,16 @@ module AwsAdvancedRubyDriverWrapper
       end
 
       # The role to verify on a host that isn't a cluster endpoint, or nil to connect without verification.
-      # Only a host the wrapper can't classify, such as a custom domain or an IP address, is verified. It may be
-      # a CNAME for a writer cluster endpoint whose DNS briefly points at the old writer after a failover, so an
-      # explicit failover_mode of strict_writer verifies the writer role. An explicit
-      # INITIAL_CONNECTION_VERIFY_ROLE takes precedence, and its 'none' turns this plugin's verification off
-      # (the failover plugin still verifies the writer role on its own).
+      # Only a host the wrapper can't classify, such as a custom domain or an IP address, is verified, and only
+      # when INITIAL_CONNECTION_VERIFY_ROLE is set explicitly: the host may be a CNAME for a cluster endpoint
+      # whose DNS briefly points at the wrong instance after a failover, but the wrapper can't tell which role
+      # the host is meant to reach.
       #
       # @param explicit_role [Symbol, nil] the normalized role from #determine_role_to_verify
       def unclassified_host_role_to_verify(host_info, url_type, explicit_role)
         return nil if url_type.rds? || !host_info&.host_specified?
-        return explicit_role if @explicit_verify_role
 
-        Host::HostRole::WRITER if @explicit_strict_writer
+        explicit_role
       end
 
       def resolve_verify_role(url_type, classification, substitution_strategy)
@@ -396,16 +393,6 @@ module AwsAdvancedRubyDriverWrapper
 
         raw_inactive_verify_role = PropertyDefinition::INITIAL_CONNECTION_INACTIVE_VERIFY_ROLE.get(props)
         @inactive_verify_role = raw_inactive_verify_role && parse_inactive_verify_role_value(raw_inactive_verify_role)
-
-        @explicit_strict_writer = explicit_strict_writer?(props)
-      end
-
-      # failover_mode belongs to the failover plugin, which validates it. An invalid value is not this plugin's
-      # to reject, so it is treated as not set.
-      def explicit_strict_writer?(props)
-        FailoverMode.from_value(PropertyDefinition::FAILOVER_MODE.get(props)) == FailoverMode::STRICT_WRITER
-      rescue ArgumentError
-        false
       end
 
       def parse_inactive_substitution_value(value)

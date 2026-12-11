@@ -267,69 +267,25 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::InitialConnectionStrategyP
     let(:custom_domain_host) { 'db.example.internal' }
     let(:fast_retry) { { initial_connection_retry_timeout_sec: 0.05, initial_connection_retry_interval_sec: 0.01 } }
 
-    it 'connects without verification when failover_mode is not set' do
+    it 'connects without verification when initial_connection_verify_role is not set' do
       plugin = build_plugin
       expect(plugin.connect(make_host_info(custom_domain_host), {}, true, pipeline_callable)).to eq(mock_connection)
       expect(mock_db_dialect).not_to have_received(:host_role)
     end
 
-    it 'connects without verification when failover_mode is not strict_writer' do
-      plugin = build_plugin(failover_mode: 'reader_or_writer')
+    it 'ignores failover_mode, which only the failover plugin acts on' do
+      plugin = build_plugin(failover_mode: 'strict_writer')
       expect(plugin.connect(make_host_info(custom_domain_host), {}, true, pipeline_callable)).to eq(mock_connection)
       expect(mock_db_dialect).not_to have_received(:host_role)
     end
 
-    context 'with failover_mode explicitly set to strict_writer' do
-      it 'verifies the writer role through the original host without substituting' do
-        plugin = build_plugin(failover_mode: 'strict_writer')
-        expect(mock_plugin_manager).not_to receive(:connect)
-
-        expect(plugin.connect(make_host_info(custom_domain_host), {}, true, pipeline_callable)).to eq(mock_connection)
-        expect(mock_db_dialect).to have_received(:host_role).with(mock_connection)
-      end
-
-      it 'verifies an IP address host' do
-        plugin = build_plugin(failover_mode: 'strict_writer')
-        plugin.connect(make_host_info('10.0.0.12'), {}, true, pipeline_callable)
-        expect(mock_db_dialect).to have_received(:host_role).with(mock_connection)
-      end
-
-      it 'retries until the host resolves to the writer' do
-        plugin = build_plugin(failover_mode: 'strict_writer', **fast_retry)
-        allow(mock_db_dialect).to receive(:host_role).and_return(host_role::READER, host_role::WRITER)
-
-        expect(mock_driver_dialect).to receive(:close_connection).with(mock_connection).once
-        expect(plugin.connect(make_host_info(custom_domain_host), {}, true, pipeline_callable)).to eq(mock_connection)
-      end
-
-      it 'times out when the host keeps resolving to a reader' do
-        plugin = build_plugin(failover_mode: 'strict_writer', **fast_retry)
-        allow(mock_db_dialect).to receive(:host_role).and_return(host_role::READER)
-
-        expect { plugin.connect(make_host_info(custom_domain_host), {}, true, pipeline_callable) }
-          .to raise_error(errors::AwsError, /timed out/)
-      end
-
-      it 'lets an explicit initial_connection_verify_role of none turn verification off' do
-        plugin = build_plugin(failover_mode: 'strict_writer', initial_connection_verify_role: 'none')
-        expect(plugin.connect(make_host_info(custom_domain_host), {}, true, pipeline_callable)).to eq(mock_connection)
-        expect(mock_db_dialect).not_to have_received(:host_role)
-      end
-
-      it 'does not verify an RDS instance endpoint' do
-        plugin = build_plugin(failover_mode: 'strict_writer')
-        plugin.connect(make_host_info(instance_host), {}, true, pipeline_callable)
-        expect(mock_db_dialect).not_to have_received(:host_role)
-      end
-
-      it 'does not verify when no host is specified' do
-        plugin = build_plugin(failover_mode: 'strict_writer')
-        plugin.connect(make_host_info(AwsAdvancedRubyDriverWrapper::Host::HostInfo::NO_HOST), {}, true, pipeline_callable)
-        expect(mock_db_dialect).not_to have_received(:host_role)
-      end
+    it 'connects without verification when initial_connection_verify_role is none' do
+      plugin = build_plugin(initial_connection_verify_role: 'none')
+      expect(plugin.connect(make_host_info(custom_domain_host), {}, true, pipeline_callable)).to eq(mock_connection)
+      expect(mock_db_dialect).not_to have_received(:host_role)
     end
 
-    it 'verifies the role set explicitly by initial_connection_verify_role' do
+    it 'verifies the reader role when initial_connection_verify_role is reader' do
       plugin = build_plugin(initial_connection_verify_role: 'reader')
       allow(mock_db_dialect).to receive(:host_role).and_return(host_role::READER)
 
@@ -337,17 +293,55 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::InitialConnectionStrategyP
       expect(mock_db_dialect).to have_received(:host_role).with(mock_connection)
     end
 
-    it 'treats an invalid failover_mode as not set' do
-      plugin = build_plugin(failover_mode: 'strict_home_reader')
-      expect(plugin.connect(make_host_info(custom_domain_host), {}, true, pipeline_callable)).to eq(mock_connection)
-      expect(mock_db_dialect).not_to have_received(:host_role)
+    context 'with initial_connection_verify_role set to writer' do
+      it 'verifies the writer role through the original host without substituting' do
+        plugin = build_plugin(initial_connection_verify_role: 'writer')
+        expect(mock_plugin_manager).not_to receive(:connect)
+
+        expect(plugin.connect(make_host_info(custom_domain_host), {}, true, pipeline_callable)).to eq(mock_connection)
+        expect(mock_db_dialect).to have_received(:host_role).with(mock_connection)
+      end
+
+      it 'verifies an IP address host' do
+        plugin = build_plugin(initial_connection_verify_role: 'writer')
+        plugin.connect(make_host_info('10.0.0.12'), {}, true, pipeline_callable)
+        expect(mock_db_dialect).to have_received(:host_role).with(mock_connection)
+      end
+
+      it 'retries until the host resolves to the writer' do
+        plugin = build_plugin(initial_connection_verify_role: 'writer', **fast_retry)
+        allow(mock_db_dialect).to receive(:host_role).and_return(host_role::READER, host_role::WRITER)
+
+        expect(mock_driver_dialect).to receive(:close_connection).with(mock_connection).once
+        expect(plugin.connect(make_host_info(custom_domain_host), {}, true, pipeline_callable)).to eq(mock_connection)
+      end
+
+      it 'times out when the host keeps resolving to a reader' do
+        plugin = build_plugin(initial_connection_verify_role: 'writer', **fast_retry)
+        allow(mock_db_dialect).to receive(:host_role).and_return(host_role::READER)
+
+        expect { plugin.connect(make_host_info(custom_domain_host), {}, true, pipeline_callable) }
+          .to raise_error(errors::AwsError, /timed out/)
+      end
+
+      it 'does not verify an RDS instance endpoint' do
+        plugin = build_plugin(initial_connection_verify_role: 'writer')
+        plugin.connect(make_host_info(instance_host), {}, true, pipeline_callable)
+        expect(mock_db_dialect).not_to have_received(:host_role)
+      end
+
+      it 'does not verify when no host is specified' do
+        plugin = build_plugin(initial_connection_verify_role: 'writer')
+        plugin.connect(make_host_info(AwsAdvancedRubyDriverWrapper::Host::HostInfo::NO_HOST), {}, true, pipeline_callable)
+        expect(mock_db_dialect).not_to have_received(:host_role)
+      end
     end
 
     context 'when a plugin further down the pipeline raises StaleDnsError' do
       let(:stale_dns_error) { errors::StaleDnsError.new('Stale DNS detected - set cluster_instance_host_pattern') }
 
       it 'retries until the connection reaches the writer' do
-        plugin = build_plugin(failover_mode: 'strict_writer', **fast_retry)
+        plugin = build_plugin(initial_connection_verify_role: 'writer', **fast_retry)
         attempts = 0
         flaky_pipeline = lambda do
           attempts += 1
@@ -361,13 +355,26 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::InitialConnectionStrategyP
       end
 
       it 'raises StaleDnsError with the cause on timeout' do
-        plugin = build_plugin(failover_mode: 'strict_writer', **fast_retry)
+        plugin = build_plugin(initial_connection_verify_role: 'writer', **fast_retry)
         expect { plugin.connect(make_host_info(custom_domain_host), {}, true, -> { raise stale_dns_error }) }
           .to raise_error(errors::StaleDnsError, /timed out.*cluster_instance_host_pattern/)
       end
 
       it 'does not retry when the writer role is not being verified' do
         plugin = build_plugin(initial_connection_verify_role: 'reader', **fast_retry)
+        attempts = 0
+        failing_pipeline = lambda do
+          attempts += 1
+          raise stale_dns_error
+        end
+
+        expect { plugin.connect(make_host_info(custom_domain_host), {}, true, failing_pipeline) }
+          .to raise_error(stale_dns_error)
+        expect(attempts).to eq(1)
+      end
+
+      it 'does not retry when the role is not verified at all' do
+        plugin = build_plugin(**fast_retry)
         attempts = 0
         failing_pipeline = lambda do
           attempts += 1
