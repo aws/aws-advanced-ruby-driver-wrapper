@@ -805,14 +805,14 @@ Region-aware failover for Aurora Global Database. Introduces a **home region** a
 Resolves a cluster endpoint to a specific instance at connect time, using topology, so a connection opened while DNS is still updating after a failover (which can take 40-60 seconds) does not land on the old writer. Also distributes new connections across matching instances, and substitutes an Aurora Global writer endpoint with the current writer.
 
 - **Compatible with:** Aurora cluster writer/reader endpoints, RDS Multi-AZ DB cluster writer/reader endpoints, Aurora Global endpoint. Aurora custom endpoints only with `initial_connection_substitute_host: any` or `reader` (passed through unchanged otherwise).
-- **Not compatible with:** instance endpoints, RDS Proxy, Limitless, IP addresses, custom domains - nothing to resolve; leave it out.
+- **Not compatible with:** instance endpoints, RDS Proxy, Limitless - nothing to resolve; leave it out. IP addresses and custom domains likewise have nothing to resolve, but from `[Unreleased]` an explicit `initial_connection_verify_role` on them verifies the role and retries until it matches (no substitution); leave the plugin out otherwise.
 
 **Parameters:**
 
 | Name | Type | Default | Description |
 |---|---|---|---|
 | `initial_connection_substitute_host` | String | depends on endpoint | Replace the initial URL with an instance from topology, and which role. Writer/global writer endpoints: `writer` or `none`. Reader endpoints: `reader` or `none`. Custom endpoints (with `custom_endpoint`): `any`, `reader`, or `none`. Unset: writer endpoints substitute a writer, reader endpoints a reader, others no substitution. |
-| `initial_connection_verify_role` | String | depends on endpoint | Verify the opened connection is a `writer` / `reader`, or `none`. Unset: writer endpoints verify `writer`, reader endpoints `reader`, others none. |
+| `initial_connection_verify_role` | String | depends on endpoint | Verify the opened connection is a `writer` / `reader`, or `none`. Unset: writer endpoints verify `writer`, reader endpoints `reader`, others none. From `[Unreleased]`, an explicit value also applies to IP addresses and custom domains. |
 | `initial_connection_host_selector_strategy` | String | `random` | Strategy for picking among matching hosts (§7). |
 | `initial_connection_retry_timeout_sec` | Float | `30.0` | Maximum time for retries when opening a connection. |
 | `initial_connection_retry_interval_sec` | Float | `1.0` | Time between retries. |

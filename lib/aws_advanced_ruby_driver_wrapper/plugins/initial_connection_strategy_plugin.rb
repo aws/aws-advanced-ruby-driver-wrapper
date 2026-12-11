@@ -80,7 +80,8 @@ module AwsAdvancedRubyDriverWrapper
         end
 
         # Only cluster-type endpoints are candidates for substitution. A host the wrapper can't classify (IP, custom
-        # domain, ...) may still have its role verified; any other endpoint connects directly to the provided URL.
+        # domain, ...) may still have its role verified when INITIAL_CONNECTION_VERIFY_ROLE is set explicitly; any
+        # other endpoint connects directly to the provided URL.
         role_to_verify = unclassified_host_role_to_verify(host_info, url_type, role_to_verify)
         return pipeline_callable.call if role_to_verify.nil?
 

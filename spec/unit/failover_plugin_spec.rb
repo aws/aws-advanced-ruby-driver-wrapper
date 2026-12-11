@@ -640,6 +640,14 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::FailoverPlugin do
         expect { plugin.connect(writer_cluster_host, props, true, pipeline_callable) }
           .to raise_error(AwsAdvancedRubyDriverWrapper::Errors::AwsError, /not in allowed hosts/)
       end
+
+      it 'raises StaleDnsError and closes the reader connection when the topology has no writer instance' do
+        allow(host_service).to receive(:all_hosts).and_return([])
+        expect(plugin_manager).not_to receive(:connect)
+        expect(driver_dialect).to receive(:close_connection).with(connection)
+        expect { plugin.connect(writer_cluster_host, props, true, pipeline_callable) }
+          .to raise_error(AwsAdvancedRubyDriverWrapper::Errors::StaleDnsError, /my-cluster\.cluster-xyz.*resolved to a reader/)
+      end
     end
 
     context 'when the host is a custom domain or an IP address' do

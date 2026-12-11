@@ -321,7 +321,7 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::InitialConnectionStrategyP
         allow(mock_db_dialect).to receive(:host_role).and_return(host_role::READER)
 
         expect { plugin.connect(make_host_info(custom_domain_host), {}, true, pipeline_callable) }
-          .to raise_error(errors::AwsError, /timed out/)
+          .to raise_error(errors::AwsError, /timed out/) { |e| expect(e).not_to be_a(errors::StaleDnsError) }
       end
 
       it 'does not verify an RDS instance endpoint' do
@@ -373,7 +373,7 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::InitialConnectionStrategyP
         expect(attempts).to eq(1)
       end
 
-      it 'does not retry when the role is not verified at all' do
+      it 'passes StaleDnsError through when the role is not verified' do
         plugin = build_plugin(**fast_retry)
         attempts = 0
         failing_pipeline = lambda do
@@ -384,6 +384,21 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::InitialConnectionStrategyP
         expect { plugin.connect(make_host_info(custom_domain_host), {}, true, failing_pipeline) }
           .to raise_error(stale_dns_error)
         expect(attempts).to eq(1)
+      end
+
+      it 'retries on a writer cluster endpoint it falls back to before topology is known' do
+        plugin = build_plugin(**fast_retry)
+        allow(mock_host_service).to receive(:all_hosts).and_return([])
+        attempts = 0
+        flaky_pipeline = lambda do
+          attempts += 1
+          raise stale_dns_error if attempts == 1
+
+          mock_connection
+        end
+
+        expect(plugin.connect(make_host_info(writer_cluster_host), {}, true, flaky_pipeline)).to eq(mock_connection)
+        expect(attempts).to eq(2)
       end
     end
   end
