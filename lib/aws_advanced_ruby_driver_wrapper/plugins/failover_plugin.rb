@@ -236,6 +236,9 @@ module AwsAdvancedRubyDriverWrapper
         return unless @rds_url_type.nil?
 
         @failover_mode = FailoverMode.from_value(PropertyDefinition::FAILOVER_MODE.get(@wrapper_props))
+        # Only an explicit strict_writer asks for writer verification on hosts the wrapper can't classify.
+        # The inferred mode below is strict_writer for every such host, even one that points at a reader.
+        @explicit_strict_writer = @failover_mode == FailoverMode::STRICT_WRITER
         initial_host = connection_service.initial_host_info
 
         @rds_url_type = Utils::RdsUtils.identify_rds_type(initial_host&.host)
@@ -574,11 +577,8 @@ module AwsAdvancedRubyDriverWrapper
       end
 
       def verified_connection(is_initial_connection, host_info, driver_props, connect_func)
-        url_type = Utils::RdsUtils.identify_rds_type(host_info&.host)
-        if url_type != Utils::RdsUrlType::RDS_WRITER_CLUSTER
-          # We are not using a writer cluster endpoint. No verification needed - continue with the regular workflow.
-          return connect_func.call
-        end
+        # No verification needed - continue with the regular workflow.
+        return connect_func.call unless verify_writer_role?(host_info)
 
         conn = connect_func.call
         # Not handed to the application yet, so the wrapper may close it on timeout.
@@ -588,28 +588,68 @@ module AwsAdvancedRubyDriverWrapper
           return conn
         end
 
-        # The writer cluster URL resolved to a reader. We will try to redirect to the writer instance.
+        # The host resolved to a reader. We will try to redirect to the writer instance.
         host_service.force_refresh_host_list?(verify_writer: false, timeout_sec: 5.0)
-        writer = host_service.all_hosts.find { |h| h.role == Host::HostRole::WRITER }
-        if writer.nil? || Utils::RdsUtils.rds_cluster_dns?(writer.host)
-          # Writer instance endpoint not found - unable to redirect.
-          close_quietly(conn)
-          raise Errors::AwsError, 'Stale DNS detected - a writer was requested, but the writer cluster endpoint resolved to a reader'
-        end
-
-        allowed_hosts = host_service.hosts
-        unless allowed_hosts.any? { |h| h.host_and_port == writer.host_and_port }
-          raise Errors::AwsError, "Current writer #{writer.host_and_port} is not in allowed hosts"
-        end
+        writer = redirect_target(conn, host_info)
 
         # Attempt to correct the stale DNS problem by connecting to the writer instance.
         logger.debug { "Stale DNS data detected. Opening a connection to #{writer.host}" }
-        writer_conn = @service_container.plugin_manager.connect(writer, driver_props, false, plugin_to_skip: self)
+        begin
+          writer_conn = @service_container.plugin_manager.connect(writer, driver_props, false, plugin_to_skip: self)
+        rescue StandardError
+          close_quietly(conn)
+          raise
+        end
         connection_service.initial_host_info = writer if is_initial_connection
 
         # Close the incorrect reader connection.
         close_quietly(conn)
         writer_conn
+      end
+
+      # The writer instance to redirect a reader connection +conn+, opened to +host_info+, to. Closes +conn+ and
+      # raises when there is none.
+      #
+      # @raise [Errors::StaleDnsError] if the topology has no writer instance the wrapper can connect to
+      # @raise [Errors::AwsError] if the writer is not in the allowed hosts
+      def redirect_target(conn, host_info)
+        stale_dns = "Stale DNS detected - a writer was requested, but #{host_info.host} resolved to a reader"
+        if instance_host_pattern_missing?
+          # The topology's instance hosts are bare instance identifiers, which can't be connected to.
+          close_quietly(conn)
+          raise Errors::StaleDnsError,
+                "#{stale_dns}. #{missing_instance_host_pattern_problem(host_info.host)}. #{missing_instance_host_pattern_fix}"
+        end
+
+        writer = host_service.all_hosts.find { |h| h.role == Host::HostRole::WRITER }
+        if writer.nil? || Utils::RdsUtils.rds_cluster_dns?(writer.host) || same_host?(writer, host_info)
+          # Writer instance endpoint not found - unable to redirect.
+          close_quietly(conn)
+          raise Errors::StaleDnsError, stale_dns
+        end
+
+        unless host_service.hosts.any? { |h| h.host_and_port == writer.host_and_port }
+          close_quietly(conn)
+          raise Errors::AwsError, "Current writer #{writer.host_and_port} is not in allowed hosts"
+        end
+
+        writer
+      end
+
+      # Whether a new connection to +host_info+ must be checked for the writer role. A writer cluster
+      # endpoint is always checked, since its DNS can briefly point at the old writer after a failover. A
+      # host the wrapper can't classify, such as a custom domain or an IP address, may be a CNAME for a
+      # writer cluster endpoint, so it is checked only when the application explicitly set
+      # failover_mode to strict_writer.
+      def verify_writer_role?(host_info)
+        url_type = Utils::RdsUtils.identify_rds_type(host_info&.host)
+        return true if url_type == Utils::RdsUrlType::RDS_WRITER_CLUSTER
+
+        @explicit_strict_writer == true && host_info&.host_specified? == true && !url_type.rds?
+      end
+
+      def same_host?(host_a, host_b)
+        host_a.host.to_s.casecmp?(host_b&.host.to_s)
       end
 
       def close_quietly(conn)
