@@ -647,7 +647,16 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::FailoverPlugin do
         expect(driver_dialect).to receive(:close_connection).with(connection)
         expect { plugin.connect(writer_cluster_host, props, true, pipeline_callable) }
           .to raise_error(AwsAdvancedRubyDriverWrapper::Errors::WriterRedirectFailedError,
-                          /my-cluster\.cluster-xyz.*resolved to a reader.*the cluster topology is not known yet/)
+                          /my-cluster\.cluster-xyz.*reached a reader.*no writer instance is known from the topology\.$/)
+      end
+
+      it 'raises WriterRedirectFailedError when the topology only lists the writer cluster endpoint' do
+        allow(host_service).to receive(:all_hosts).and_return([writer_cluster_host])
+        expect(plugin_manager).not_to receive(:connect)
+        expect(driver_dialect).to receive(:close_connection).with(connection)
+        expect { plugin.connect(writer_cluster_host, props, true, pipeline_callable) }
+          .to raise_error(AwsAdvancedRubyDriverWrapper::Errors::WriterRedirectFailedError,
+                          /no writer instance is known from the topology/)
       end
     end
 
@@ -695,7 +704,8 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::FailoverPlugin do
           expect(plugin_manager).not_to receive(:connect)
           expect(driver_dialect).to receive(:close_connection).with(connection)
           expect { plugin.connect(custom_domain_host, props, true, pipeline_callable) }
-            .to raise_error(AwsAdvancedRubyDriverWrapper::Errors::WriterRedirectFailedError, /db\.example\.internal resolved to a reader/)
+            .to raise_error(AwsAdvancedRubyDriverWrapper::Errors::WriterRedirectFailedError,
+                            /db\.example\.internal reached a reader.*no writer instance is known from the topology/)
         end
 
         context 'when cluster_instance_host_pattern is missing' do
@@ -705,7 +715,10 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::FailoverPlugin do
             expect(plugin_manager).not_to receive(:connect)
             expect(driver_dialect).to receive(:close_connection).with(connection)
             expect { plugin.connect(custom_domain_host, props, true, pipeline_callable) }
-              .to raise_error(AwsAdvancedRubyDriverWrapper::Errors::WriterRedirectFailedError, /cluster_instance_host_pattern/)
+              .to raise_error(
+                AwsAdvancedRubyDriverWrapper::Errors::WriterRedirectFailedError,
+                /redirected to the writer instance\. The connection host 'db\.example\.internal'.*cluster_instance_host_pattern/
+              )
           end
         end
 

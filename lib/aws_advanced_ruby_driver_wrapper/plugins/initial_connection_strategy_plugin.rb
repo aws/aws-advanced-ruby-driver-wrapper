@@ -98,6 +98,8 @@ module AwsAdvancedRubyDriverWrapper
 
         begin
           while monotonic_time < deadline
+            # Only a redirect failure on the last attempt is reported as the cause of a timeout.
+            redirect_error = nil
             candidate_host = resolve_candidate_host(host_info, url_type, substitution_strategy)
 
             begin
@@ -159,7 +161,7 @@ module AwsAdvancedRubyDriverWrapper
               # redirect it. Retry, since DNS may catch up, or the topology become known, before the deadline.
               if e.is_a?(Errors::WriterRedirectFailedError) && role_to_verify == Host::HostRole::WRITER
                 redirect_error = e
-                logger.debug("#{e.message}; retrying")
+                logger.debug("Retrying after: #{e.message}")
                 sleep(@retry_interval_sec)
                 next
               end
@@ -173,7 +175,7 @@ module AwsAdvancedRubyDriverWrapper
 
         timeout_message = "Initial connection strategy timed out after #{@retry_timeout_sec}s. " \
                           "Substitution: #{substitution_strategy}, verification: #{role_to_verify}"
-        # Keep the cause, which may say how to fix the configuration, when a redirect to the writer failed.
+        # Keep the cause, which may say how to fix the configuration, when the last attempt failed to redirect.
         raise Errors::WriterRedirectFailedError, "#{timeout_message}. #{redirect_error.message}" if redirect_error
 
         raise Errors::AwsError, timeout_message

@@ -362,6 +362,21 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::InitialConnectionStrategyP
           .to raise_error(errors::WriterRedirectFailedError, /timed out.*cluster_instance_host_pattern/)
       end
 
+      it 'does not report an earlier redirect failure when the last attempt failed for another reason' do
+        plugin = build_plugin(initial_connection_verify_role: 'writer', **fast_retry)
+        network_error = StandardError.new('network down')
+        allow(mock_dialect_service).to receive(:network_error?) { |e| e.equal?(network_error) }
+        attempts = 0
+        pipeline = lambda do
+          attempts += 1
+          raise(attempts == 1 ? redirect_error : network_error)
+        end
+
+        expect { plugin.connect(make_host_info(custom_domain_host), {}, true, pipeline) }
+          .to raise_error(errors::AwsError, /timed out/) { |e| expect(e).not_to be_a(errors::WriterRedirectFailedError) }
+        expect(attempts).to be > 1
+      end
+
       it 'does not retry when the writer role is not being verified' do
         plugin = build_plugin(initial_connection_verify_role: 'reader', **fast_retry)
         attempts = 0

@@ -588,12 +588,12 @@ module AwsAdvancedRubyDriverWrapper
           return conn
         end
 
-        # The host resolved to a reader. We will try to redirect to the writer instance.
+        # The host reached a reader. We will try to redirect to the writer instance.
         host_service.force_refresh_host_list?(verify_writer: false, timeout_sec: 5.0)
         writer = redirect_target(conn, host_info)
 
-        # The host's DNS likely still points at the old writer. Connect to the writer instance instead.
-        logger.debug { "#{host_info.host} resolved to a reader. Opening a connection to the writer instance #{writer.host}" }
+        # For a DNS name, its DNS likely still points at the old writer. Connect to the writer instance instead.
+        logger.debug { "#{host_info.host} reached a reader. Opening a connection to the writer instance #{writer.host}" }
         begin
           writer_conn = @service_container.plugin_manager.connect(writer, driver_props, false, plugin_to_skip: self)
         rescue StandardError
@@ -613,7 +613,7 @@ module AwsAdvancedRubyDriverWrapper
       # @raise [Errors::WriterRedirectFailedError] if the topology has no writer instance the wrapper can connect to
       # @raise [Errors::AwsError] if the writer is not in the allowed hosts
       def redirect_target(conn, host_info)
-        failed = "A writer was required, but #{host_info.host} resolved to a reader, and the connection could not be " \
+        failed = "A writer was required, but #{host_info.host} reached a reader, and the connection could not be " \
                  'redirected to the writer instance'
         if instance_host_pattern_missing?
           # The topology's instance hosts are bare instance identifiers, which can't be connected to.
@@ -624,9 +624,10 @@ module AwsAdvancedRubyDriverWrapper
 
         writer = host_service.all_hosts.find { |h| h.role == Host::HostRole::WRITER }
         if writer.nil? || Utils::RdsUtils.rds_cluster_dns?(writer.host) || same_host?(writer, host_info)
-          # The topology has no writer instance yet, typically because it only lists the connection host itself.
+          # The topology has no writer instance, typically because it only lists the connection host itself: it is
+          # not known yet, or the database is not a cluster the wrapper can query the topology of.
           close_quietly(conn)
-          raise Errors::WriterRedirectFailedError, "#{failed}: the cluster topology is not known yet"
+          raise Errors::WriterRedirectFailedError, "#{failed}: no writer instance is known from the topology."
         end
 
         unless host_service.hosts.any? { |h| h.host_and_port == writer.host_and_port }
