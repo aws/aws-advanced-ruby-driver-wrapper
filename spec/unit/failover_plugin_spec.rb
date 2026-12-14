@@ -660,6 +660,64 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::FailoverPlugin do
       end
     end
 
+    context 'when the host is a Global Database writer endpoint' do
+      let(:global_writer_host) do
+        AwsAdvancedRubyDriverWrapper::Host::HostInfo.new(
+          host: 'my-gdb.global-xyz.global.rds.amazonaws.com',
+          port: '5432',
+          role: host_role::WRITER
+        )
+      end
+
+      before do
+        allow(connection_service).to receive(:initial_host_info).and_return(global_writer_host)
+        allow(host_service).to receive(:all_hosts).and_return([writer_host, reader_host])
+      end
+
+      it 'returns the connection when it is to the writer' do
+        allow(db_dialect).to receive(:host_role).with(connection).and_return(host_role::WRITER)
+        expect(host_service).to receive(:refresh_host_list)
+        expect(plugin.connect(global_writer_host, props, true, pipeline_callable)).to eq(connection)
+        expect(db_dialect).to have_received(:host_role).with(connection)
+      end
+
+      it 'redirects to the writer instance when the endpoint reaches a reader' do
+        allow(db_dialect).to receive(:host_role).with(connection).and_return(host_role::READER)
+        expect(plugin_manager).to receive(:connect).with(writer_host, props, false, plugin_to_skip: plugin)
+        expect(driver_dialect).to receive(:close_connection).with(connection)
+        expect(connection_service).to receive(:initial_host_info=).with(writer_host)
+        expect(plugin.connect(global_writer_host, props, true, pipeline_callable)).to eq(new_connection)
+      end
+
+      it 'raises WriterRedirectFailedError when the topology only lists the endpoint itself' do
+        allow(db_dialect).to receive(:host_role).with(connection).and_return(host_role::READER)
+        allow(host_service).to receive(:all_hosts).and_return([global_writer_host])
+        expect(plugin_manager).not_to receive(:connect)
+        expect(driver_dialect).to receive(:close_connection).with(connection)
+        expect { plugin.connect(global_writer_host, props, true, pipeline_callable) }
+          .to raise_error(AwsAdvancedRubyDriverWrapper::Errors::WriterRedirectFailedError, /my-gdb\.global-xyz/)
+      end
+    end
+
+    {
+      'reader cluster' => 'my-cluster.cluster-ro-xyz.us-east-1.rds.amazonaws.com',
+      'DB cluster group writer' => 'group-test-name.rw-XYZ.db-cluster-group.us-east-2.rds.amazonaws.com'
+    }.each do |endpoint, host|
+      context "when the host is a #{endpoint} endpoint" do
+        let(:endpoint_host) { AwsAdvancedRubyDriverWrapper::Host::HostInfo.new(host: host, port: '5432') }
+
+        before do
+          props[:failover_mode] = 'strict_writer'
+          allow(connection_service).to receive(:initial_host_info).and_return(endpoint_host)
+        end
+
+        it 'returns the connection without verification, even with an explicit strict_writer' do
+          expect(plugin.connect(endpoint_host, props, true, pipeline_callable)).to eq(connection)
+          expect(db_dialect).not_to have_received(:host_role)
+        end
+      end
+    end
+
     context 'when the host is a custom domain or an IP address' do
       let(:custom_domain_host) do
         AwsAdvancedRubyDriverWrapper::Host::HostInfo.new(host: 'db.example.internal', port: '5432', role: host_role::WRITER)

@@ -193,6 +193,42 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::Gdb::GdbFailoverPlugin do
     end
   end
 
+  describe 'writer verification on connect' do
+    let(:pipeline_callable) { -> { connection } }
+
+    before do
+      props[:failover_home_region] = 'us-east-1'
+      allow(dialect_service).to receive(:with_query_timeout) { |_conn, **_opts, &block| block.call }
+    end
+
+    context 'when connecting through the Global Database writer endpoint' do
+      let(:initial_host) { global_endpoint }
+
+      it 'redirects to the writer instance when the endpoint reaches a reader' do
+        allow(db_dialect).to receive(:host_role).with(connection).and_return(host_role::READER)
+        expect(plugin_manager).to receive(:connect).with(home_writer, props, false, plugin_to_skip: plugin)
+        expect(driver_dialect).to receive(:close_connection).with(connection)
+
+        expect(plugin.connect(global_endpoint, props, true, pipeline_callable)).to eq(new_connection)
+      end
+
+      it 'returns the connection when it is to the writer' do
+        expect(plugin.connect(global_endpoint, props, true, pipeline_callable)).to eq(connection)
+        expect(db_dialect).to have_received(:host_role).with(connection)
+      end
+    end
+
+    context 'when connecting through a custom domain' do
+      let(:initial_host) { host_info('db.example.internal', host_role::WRITER) }
+
+      it 'does not verify the role, since gdb_failover does not use failover_mode' do
+        props[:failover_mode] = 'strict_writer'
+        expect(plugin.connect(initial_host, props, true, pipeline_callable)).to eq(connection)
+        expect(db_dialect).not_to have_received(:host_role)
+      end
+    end
+  end
+
   describe 'mode initialization' do
     it 'derives the home region from a region-bearing initial endpoint' do
       init

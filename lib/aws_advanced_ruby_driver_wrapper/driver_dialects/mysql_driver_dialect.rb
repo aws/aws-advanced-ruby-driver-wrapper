@@ -61,10 +61,17 @@ module AwsAdvancedRubyDriverWrapper
         connection.nil? || connection.closed?
       end
 
+      # Closes the connection at most once, even from several threads at once: concurrent closes of one client
+      # can segfault libmysqlclient and libmariadb. Closing while another thread is using the connection is still
+      # unsafe, so only the owning thread should call this.
       def close_connection(connection)
         return if connection.nil? || connection.closed?
 
-        connection.close
+        close_lock_for(connection).synchronize do
+          return if connection.closed?
+
+          connection.close
+        end
       rescue StandardError => e
         logger.error("Failed to close MySQL connection: #{e.message}")
       end
@@ -81,12 +88,25 @@ module AwsAdvancedRubyDriverWrapper
         :username
       end
 
-      # Read, write and connect timeouts (in seconds) make a query or a close on a dead socket raise a
-      # timeout error rather than hang. With mysql2 they also keep it from segfaulting.
+      # Read, write and connect timeouts (in seconds) bound how long a monitoring query can block, so the thread
+      # that owns the connection can close it soon after a stop.
       def apply_monitoring_defaults(driver_props)
         driver_props[:read_timeout] ||= DEFAULT_MONITORING_TIMEOUT_SEC
         driver_props[:write_timeout] ||= DEFAULT_MONITORING_TIMEOUT_SEC
         driver_props[:connect_timeout] ||= DEFAULT_MONITORING_TIMEOUT_SEC
+      end
+
+      CLOSE_LOCK_IVAR = :@aws_advanced_ruby_driver_wrapper_close_lock
+      CLOSE_LOCK_GUARD = Mutex.new
+      private_constant :CLOSE_LOCK_IVAR, :CLOSE_LOCK_GUARD
+
+      private
+
+      # One lock per connection, stored on the connection so it is collected with it.
+      def close_lock_for(connection)
+        CLOSE_LOCK_GUARD.synchronize do
+          connection.instance_variable_get(CLOSE_LOCK_IVAR) || connection.instance_variable_set(CLOSE_LOCK_IVAR, Mutex.new)
+        end
       end
     end
   end
