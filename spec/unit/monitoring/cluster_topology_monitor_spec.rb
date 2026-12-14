@@ -384,10 +384,43 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Monitoring::ClusterTopologyMonitor 
         expect(stop).to be_true
       end
 
+      it 'queries the writer topology before publishing the connection' do
+        allow(db_dialect).to receive(:host_role).and_return(AwsAdvancedRubyDriverWrapper::Host::HostRole::WRITER)
+        writer_conn = monitor.instance_variable_get(:@instance_monitors_writer_conn)
+        published_during_query = nil
+        allow(topology_utils).to receive(:query_topology) do
+          published_during_query = writer_conn.get
+          topology
+        end
+
+        monitor.send(:instance_monitor, writer_host, stop)
+
+        expect(published_during_query).to be_nil
+        expect(writer_conn.get).to be(conn)
+      end
+
+      it 'closes its own connection if the controller stops it while it queries the writer topology' do
+        allow(db_dialect).to receive(:host_role).and_return(AwsAdvancedRubyDriverWrapper::Host::HostRole::WRITER)
+        close_calls = 0
+        allow(driver_dialect).to receive(:close_connection) { close_calls += 1 }
+        closed_during_query = nil
+        allow(topology_utils).to receive(:query_topology) do
+          monitor.send(:close_instance_monitors) # what reset! does first
+          closed_during_query = close_calls.positive?
+          topology
+        end
+        monitor.send(:instance_monitor, writer_host, monitor.instance_variable_get(:@instance_monitors_stop))
+
+        expect(closed_during_query).to be(false)
+        expect(monitor.instance_variable_get(:@instance_monitors_writer_conn).get).to be_nil
+        expect(driver_dialect).to have_received(:close_connection).with(conn).once
+      end
+
       it 'leaves a connection already published as the writer to the controller if it is interrupted' do
         allow(db_dialect).to receive(:host_role).and_return(AwsAdvancedRubyDriverWrapper::Host::HostRole::WRITER)
-        # Simulates Thread#kill arriving while the topology is fetched, after the writer was published.
-        allow(topology_utils).to receive(:query_topology).and_raise(Exception, 'killed')
+        allow(topology_utils).to receive(:query_topology).and_return(topology)
+        # Simulates Thread#kill arriving after the writer was published.
+        allow(monitor).to receive(:update_topology_cache).and_raise(Exception, 'killed')
 
         expect { monitor.send(:instance_monitor, writer_host, stop) }.to raise_error(Exception, 'killed')
 
@@ -397,8 +430,9 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Monitoring::ClusterTopologyMonitor 
 
       it 'does not close a connection the controller already moved to the monitoring connection' do
         allow(db_dialect).to receive(:host_role).and_return(AwsAdvancedRubyDriverWrapper::Host::HostRole::WRITER)
+        allow(topology_utils).to receive(:query_topology).and_return(topology)
         # The controller picks the writer up (writer_conn -> monitoring_connection), then the thread is killed.
-        allow(topology_utils).to receive(:query_topology) do
+        allow(monitor).to receive(:update_topology_cache) do
           monitor.instance_variable_get(:@monitoring_connection).set(conn, close_old: false)
           monitor.instance_variable_get(:@instance_monitors_writer_conn).set(nil, close_old: false)
           raise Exception, 'killed' # rubocop:disable Lint/RaiseException
@@ -705,7 +739,7 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Monitoring::ClusterTopologyMonitor 
         expect(driver_dialect).to have_received(:close_connection).with(writer_conn).once
       end
 
-      it 'keeps the writer connection open while a killed thread has still not exited' do
+      it 'closes the writer connection even when a killed thread has not exited' do
         stub_const("#{described_class}::INSTANCE_MONITOR_JOIN_TIMEOUT_SEC", 0.05)
         stub_const("#{described_class}::STRAGGLER_KILL_JOIN_TIMEOUT_SEC", 0.05)
         stuck = instance_double(Thread, kill: nil, join: nil)
@@ -715,8 +749,8 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Monitoring::ClusterTopologyMonitor 
 
         monitor.send(:close_instance_monitors)
 
-        expect(driver_dialect).not_to have_received(:close_connection)
-        expect(monitor.instance_variable_get(:@instance_monitors_writer_conn).get).to be(writer_conn)
+        expect(driver_dialect).to have_received(:close_connection).with(writer_conn).once
+        expect(monitor.instance_variable_get(:@instance_monitors_writer_conn).get).to be_nil
       end
 
       it 'closes the unclaimed writer connection once all threads have finished' do
@@ -735,7 +769,7 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Monitoring::ClusterTopologyMonitor 
     it 'does not let a stopped generation resume when a new generation starts' do
       old_stop = monitor.instance_variable_get(:@instance_monitors_stop)
       monitor.send(:close_instance_monitors)
-      monitor.send(:begin_instance_monitor_generation)
+      monitor.send(:reset_instance_monitors_stop_flag)
 
       expect(old_stop).to be_true
       expect(monitor.send(:instance_monitors_stopped?)).to be(false)
@@ -795,6 +829,22 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Monitoring::ClusterTopologyMonitor 
   end
 
   describe 'writer handoff' do
+    it 'wakes force_refresh waiters once the writer is verified, before joining the instance monitors' do
+      writer = instance_double('Connection')
+      monitor.instance_variable_get(:@instance_monitors_writer_conn).set(writer, close_old: false)
+      monitor.instance_variable_set(:@instance_monitors_writer_info, writer_host)
+      cv = monitor.instance_variable_get(:@topology_cv)
+      verified_at_broadcast = nil
+      allow(cv).to receive(:broadcast) { verified_at_broadcast = monitor.instance_variable_get(:@verified_writer) }
+      allow(monitor).to receive(:close_instance_monitors)
+
+      expect(monitor.send(:writer_picked_up_from_instance_monitors?)).to be(true)
+
+      expect(cv).to have_received(:broadcast).ordered
+      expect(monitor).to have_received(:close_instance_monitors).ordered
+      expect(verified_at_broadcast).to be(true)
+    end
+
     it 'does not pick up a writer connection before its host has been published' do
       conn = instance_double('Connection')
       monitor.instance_variable_get(:@instance_monitors_writer_conn).set(conn, close_old: false)
@@ -848,13 +898,18 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Monitoring::ClusterTopologyMonitor 
       end
 
       it 'returns nil instead of re-raising' do
-        result = monitor.send(:attempt_host_connection, writer_host, 0)
+        result = monitor.send(:attempt_host_connection, writer_host, 0, Concurrent::AtomicBoolean.new(false))
         expect(result).to be_nil
       end
 
       it 'applies backoff sleep before returning' do
-        monitor.send(:attempt_host_connection, writer_host, 0)
-        expect(monitor).to have_received(:sleep).once
+        monitor.send(:attempt_host_connection, writer_host, 0, Concurrent::AtomicBoolean.new(false))
+        expect(monitor).to have_received(:sleep).at_least(:once)
+      end
+
+      it 'skips the backoff once stopped' do
+        monitor.send(:attempt_host_connection, writer_host, 0, Concurrent::AtomicBoolean.new(true))
+        expect(monitor).not_to have_received(:sleep)
       end
     end
   end

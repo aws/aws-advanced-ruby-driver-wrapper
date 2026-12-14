@@ -65,7 +65,7 @@ module AwsAdvancedRubyDriverWrapper
       # can segfault libmysqlclient and libmariadb. Closing while another thread is using the connection is still
       # unsafe, so only the owning thread should call this.
       def close_connection(connection)
-        return if connection.nil?
+        return if connection.nil? || connection.closed?
 
         close_lock_for(connection).synchronize do
           return if connection.closed?

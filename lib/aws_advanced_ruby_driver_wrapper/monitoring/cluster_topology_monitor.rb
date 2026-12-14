@@ -243,7 +243,7 @@ module AwsAdvancedRubyDriverWrapper
         hosts = stored_hosts || open_any_connection_and_update_topology
         # Close any previously running instance monitors.
         close_instance_monitors
-        begin_instance_monitor_generation
+        reset_instance_monitors_stop_flag
 
         return if hosts.nil? || @verified_writer
 
@@ -268,6 +268,9 @@ module AwsAdvancedRubyDriverWrapper
         @verified_writer = true
         @high_refresh_end_time = monotonic_time + HIGH_REFRESH_DURATION_SEC
 
+        # Wake force_refresh waiters now that the writer is verified; close_instance_monitors can take up to
+        # INSTANCE_MONITOR_JOIN_TIMEOUT_SEC.
+        @topology_mutex.synchronize { @topology_cv.broadcast }
         close_instance_monitors
         true
       end
@@ -311,7 +314,7 @@ module AwsAdvancedRubyDriverWrapper
       end
 
       # Each generation of instance monitors has its own stop flag, so a stopped thread is never revived.
-      def begin_instance_monitor_generation
+      def reset_instance_monitors_stop_flag
         @instance_monitors_lock.synchronize { @instance_monitors_stop = Concurrent::AtomicBoolean.new(false) }
       end
 
@@ -378,7 +381,7 @@ module AwsAdvancedRubyDriverWrapper
 
         until stop.true?
           if conn.nil?
-            conn = attempt_host_connection(host_info, connection_attempts)
+            conn = attempt_host_connection(host_info, connection_attempts, stop)
             if conn.nil?
               connection_attempts += 1
               record_cycle_complete(host_info, stop)
@@ -418,19 +421,30 @@ module AwsAdvancedRubyDriverWrapper
       ensure
         @instance_monitor_connections.delete_pair(host_info.host, conn) if conn
         record_cycle_complete(host_info, stop)
-        # A thread killed during claim_writer? still holds conn, which then belongs to the controller (as the
-        # published writer or the monitoring connection), so it must not be closed here. The two checks are not
+        # A thread killed after claim_writer? published conn still holds it, but conn then belongs to the controller
+        # (as the published writer or the monitoring connection), so it must not be closed here. The two checks are not
         # atomic with a handoff; a second close is harmless because every dialect's close_connection is idempotent.
         safe_close_connection(conn) if conn && !conn.equal?(@instance_monitors_writer_conn.get) &&
                                        !conn.equal?(@monitoring_connection.get)
       end
 
-      def attempt_host_connection(host_info, attempts)
+      def attempt_host_connection(host_info, attempts, stop)
         internal_connect(host_info)
       rescue StandardError => e
         logger.debug("[#{@cluster_id}] Connection to #{host_info.host} failed: #{e.message}")
-        sleep(calculate_backoff(attempts))
+        sleep_unless_stopped(calculate_backoff(attempts), stop)
         nil
+      end
+
+      # Sleeps in INSTANCE_MONITOR_SLEEP_SEC slices so a stop is seen without waiting out a long backoff.
+      def sleep_unless_stopped(duration, stop)
+        deadline = monotonic_time + duration
+        until stop.true?
+          remaining = deadline - monotonic_time
+          break if remaining <= 0
+
+          sleep([remaining, INSTANCE_MONITOR_SLEEP_SEC].min)
+        end
       end
 
       def check_host_role(conn)
@@ -441,12 +455,18 @@ module AwsAdvancedRubyDriverWrapper
         nil
       end
 
+      # Finishes using conn before publishing it: once it is in @instance_monitors_writer_conn the controller may
+      # close it, so this thread never touches it after the compare_and_set.
       def claim_writer?(host_info, conn, stop)
-        # If another monitor already claimed the writer, the caller keeps conn and closes it in its ensure block.
-        return false unless @instance_monitors_writer_conn.compare_and_set(nil, conn)
+        return false if stop.true? || @instance_monitors_writer_conn.get
+
+        hosts = query_topology_or_nil(conn)
+        # A stopped generation must not hand a stale writer to the next one. If another monitor already claimed
+        # the writer, the caller keeps conn and closes it in its ensure block.
+        return false if stop.true? || !@instance_monitors_writer_conn.compare_and_set(nil, conn)
 
         @instance_monitor_connections.delete_pair(host_info.host, conn)
-        fetch_topology_and_update_cache(conn)
+        update_topology_cache(hosts) if hosts && !hosts.empty?
         host_info.availability = Host::HostAvailability::AVAILABLE
         @writer_handoff_lock.synchronize { @instance_monitors_writer_info = host_info }
         stop.make_true
@@ -685,7 +705,7 @@ module AwsAdvancedRubyDriverWrapper
       def reset!
         logger.debug("[#{@cluster_id}] Monitor reset")
         close_instance_monitors
-        begin_instance_monitor_generation
+        reset_instance_monitors_stop_flag
         @monitoring_conn_lock.synchronize { @monitoring_connection.set(nil) }
         @verified_writer = false
         @writer_info = nil
@@ -714,10 +734,10 @@ module AwsAdvancedRubyDriverWrapper
 
         deadline = monotonic_time + INSTANCE_MONITOR_JOIN_TIMEOUT_SEC
         stragglers = threads.reject { |t| t.join([deadline - monotonic_time, 0].max) }
-        survivors = kill_stragglers(stragglers)
+        kill_stragglers(stragglers)
 
-        # A surviving thread may still use the writer connection, so leave it for a later cleanup.
-        cleanup_host_writer_connection if survivors.empty?
+        # Safe even with survivors: claim_writer? never uses the writer connection after publishing it.
+        cleanup_host_writer_connection
 
         # The stop flag is already set, so no thread writes into these maps after the clear.
         @panic_mutex.synchronize do
@@ -739,7 +759,7 @@ module AwsAdvancedRubyDriverWrapper
         survivors = stragglers.reject { |t| t.join([kill_deadline - monotonic_time, 0].max) }
         unless survivors.empty?
           logger.warn("[#{@cluster_id}] #{survivors.size} instance monitor thread(s) did not exit after being killed; " \
-                      'each closes its own connection when it finishes, and the writer connection is closed by a later cleanup')
+                      'each closes its own connection when it finishes')
         end
         survivors
       end
