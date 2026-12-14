@@ -160,6 +160,38 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::DriverDialects::TrilogyDriverDialec
       allow(connection).to receive(:close).and_raise(Trilogy::EOFError, 'eof')
       expect { dialect.close_connection(connection) }.not_to raise_error
     end
+
+    it 'closes the connection exactly once and never concurrently when called from several threads' do
+      client = Class.new do
+        attr_reader :close_calls, :max_concurrent
+
+        def initialize
+          @closed = false
+          @close_calls = 0
+          @active = 0
+          @max_concurrent = 0
+          @counter_lock = Mutex.new
+        end
+
+        def closed? = @closed
+
+        def close
+          @counter_lock.synchronize do
+            @close_calls += 1
+            @active += 1
+            @max_concurrent = [@max_concurrent, @active].max
+          end
+          sleep 0.05
+          @closed = true
+          @counter_lock.synchronize { @active -= 1 }
+        end
+      end.new
+
+      Array.new(8) { Thread.new { dialect.close_connection(client) } }.each(&:join)
+
+      expect(client.close_calls).to eq(1)
+      expect(client.max_concurrent).to eq(1)
+    end
   end
 
   describe '#reported_in_transaction' do
