@@ -93,6 +93,7 @@ module AwsAdvancedRubyDriverWrapper
 
         unless substitution_strategy == :none
           validate_instance_host_pattern_set(host)
+          validate_role_matches_substitution(role_to_verify, substitution_strategy)
           wait_for_topology_if_configured(host)
         end
 
@@ -231,9 +232,21 @@ module AwsAdvancedRubyDriverWrapper
       def instance_host?(host_info, original_host)
         host = host_info&.host.to_s
         return true if Utils::RdsUtils.rds_instance?(host)
+        # If the original host is an RDS endpoint, only RDS instance endpoints are substituted for it, and the check
+        # above already accepted those, so any other host is rejected. The looser checks below are only for an original
+        # host the wrapper can't classify (e.g. CNAME or IP), whose instance hosts may not be built from a host pattern.
         return false if Utils::RdsUtils.identify_rds_type(original_host).rds?
+        # Without a pattern that applies, the topology's instance hosts are bare instance identifiers.
+        return false if instance_host_pattern_missing?
 
         !Utils::RdsUtils.identify_rds_type(host).rds? && !host.casecmp?(original_host.to_s)
+      end
+
+      # Whether the host list provider reports that its instance hosts can't be built because no instance host
+      # pattern applies. Only known once the dialect has been resolved.
+      def instance_host_pattern_missing?
+        provider = host_service.host_list_provider
+        provider.respond_to?(:instance_host_pattern_missing?) && provider.instance_host_pattern_missing?
       end
 
       # True once real topology has been discovered: more than one host, or a single instance URL.
@@ -327,9 +340,9 @@ module AwsAdvancedRubyDriverWrapper
       # Instance hosts for a host the wrapper can't classify can only be built from an instance host pattern, so
       # substitution without one would connect to bare instance identifiers.
       #
-      # @raise [Errors::AwsError] if no instance host pattern is set
+      # @raise [Errors::AwsError] if no instance host pattern is set, or the one set doesn't apply to the cluster
       def validate_instance_host_pattern_set(host)
-        return if @instance_host_pattern_set
+        return if @instance_host_pattern_set && !instance_host_pattern_missing?
 
         raise Errors::AwsError,
               "#{PropertyDefinition::INITIAL_CONNECTION_SUBSTITUTE_HOST.name} is set, but the connection host '#{host}' " \
@@ -339,6 +352,21 @@ module AwsAdvancedRubyDriverWrapper
               "cluster's instances (for example, '?.XXX.us-east-1.rds.amazonaws.com'; for a Global Database, set " \
               "#{PropertyDefinition::GLOBAL_CLUSTER_INSTANCE_HOST_PATTERNS.name} instead), or unset " \
               "#{PropertyDefinition::INITIAL_CONNECTION_SUBSTITUTE_HOST.name}."
+      end
+
+      # On a cluster endpoint, the endpoint type rules out a verify role that contradicts the substitution. A host the
+      # wrapper can't classify has no type, so a contradiction is rejected here: every attempt would substitute a
+      # host with the wrong role and retry until the timeout.
+      #
+      # @raise [Errors::AwsError] if an explicit verify role contradicts the substituted role
+      def validate_role_matches_substitution(role_to_verify, substitution_strategy)
+        substituted_role = substitution_strategy == :substitute_writer ? Host::HostRole::WRITER : Host::HostRole::READER
+        return if role_to_verify.nil? || role_to_verify == substituted_role
+
+        raise Errors::AwsError,
+              "#{PropertyDefinition::INITIAL_CONNECTION_VERIFY_ROLE.name}: '#{role_to_verify}' contradicts " \
+              "#{PropertyDefinition::INITIAL_CONNECTION_SUBSTITUTE_HOST.name}: '#{substituted_role}'. " \
+              "Set them to the same role, or set #{PropertyDefinition::INITIAL_CONNECTION_VERIFY_ROLE.name} to 'none'."
       end
 
       def resolve_verify_role(url_type, classification, substitution_strategy)
