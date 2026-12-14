@@ -685,6 +685,7 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::FailoverPlugin do
         allow(db_dialect).to receive(:host_role).with(connection).and_return(host_role::READER)
         expect(plugin_manager).to receive(:connect).with(writer_host, props, false, plugin_to_skip: plugin)
         expect(driver_dialect).to receive(:close_connection).with(connection)
+        expect(connection_service).to receive(:initial_host_info=).with(writer_host)
         expect(plugin.connect(global_writer_host, props, true, pipeline_callable)).to eq(new_connection)
       end
 
@@ -692,6 +693,7 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::FailoverPlugin do
         allow(db_dialect).to receive(:host_role).with(connection).and_return(host_role::READER)
         allow(host_service).to receive(:all_hosts).and_return([global_writer_host])
         expect(plugin_manager).not_to receive(:connect)
+        expect(driver_dialect).to receive(:close_connection).with(connection)
         expect { plugin.connect(global_writer_host, props, true, pipeline_callable) }
           .to raise_error(AwsAdvancedRubyDriverWrapper::Errors::WriterRedirectFailedError, /my-gdb\.global-xyz/)
       end
