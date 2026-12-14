@@ -114,6 +114,56 @@ module AwsAdvancedRubyDriverWrapper
     Services::CoreServices.event_publisher.release_resources
     clear_caches
   end
+
+  MINIMUM_ACTIVE_RECORD_VERSION = Gem::Version.new('7.2')
+  # Keep in step with the gemfiles/activerecord_*.gemfile CI matrix and the documented versions.
+  SUPPORTED_ACTIVE_RECORD_VERSIONS = '7.2 to 8.1'
+  private_constant :MINIMUM_ACTIVE_RECORD_VERSION, :SUPPORTED_ACTIVE_RECORD_VERSIONS
+
+  # Registers the aws_* adapters with ActiveRecord. Called from the ActiveRecord load hook below.
+  # ActiveRecord::ConnectionAdapters.register only exists from ActiveRecord 7.2, so an older
+  # ActiveRecord is rejected with a LoadError that names the installed version, rather than failing
+  # with a NoMethodError at boot. The gem declares no ActiveRecord dependency because it also works
+  # without ActiveRecord, so Bundler cannot enforce the minimum version.
+  #
+  # @api private
+  def self.register_active_record_adapters
+    check_active_record_version
+
+    require_relative 'aws_advanced_ruby_driver_wrapper/active_record/type_adapter_alias'
+
+    ActiveRecord::ConnectionAdapters.register(
+      'aws_postgresql',
+      'ActiveRecord::ConnectionAdapters::AwsPostgreSQLAdapter',
+      'aws_advanced_ruby_driver_wrapper/active_record/aws_postgresql_adapter'
+    )
+
+    ActiveRecord::ConnectionAdapters.register(
+      'aws_mysql2',
+      'ActiveRecord::ConnectionAdapters::AwsMysql2Adapter',
+      'aws_advanced_ruby_driver_wrapper/active_record/aws_mysql2_adapter'
+    )
+
+    ActiveRecord::ConnectionAdapters.register(
+      'aws_trilogy',
+      'ActiveRecord::ConnectionAdapters::AwsTrilogyAdapter',
+      'aws_advanced_ruby_driver_wrapper/active_record/aws_trilogy_adapter'
+    )
+  end
+
+  # Raises a LoadError when the loaded ActiveRecord is older than MINIMUM_ACTIVE_RECORD_VERSION.
+  # Prereleases of a supported version, such as 7.2.0.beta1, are accepted.
+  #
+  # @api private
+  def self.check_active_record_version
+    version = ActiveRecord.version
+    return if version.release >= MINIMUM_ACTIVE_RECORD_VERSION
+
+    raise LoadError,
+          "aws_advanced_ruby_driver_wrapper supports ActiveRecord #{SUPPORTED_ACTIVE_RECORD_VERSIONS}, " \
+          "but ActiveRecord #{version} is loaded. Upgrade ActiveRecord (Rails) to " \
+          "#{MINIMUM_ACTIVE_RECORD_VERSION} or later."
+  end
 end
 
 # Tear down background resources when the process exits. at_exit hooks also run when the process is
@@ -135,27 +185,7 @@ rescue LoadError
 end
 
 if defined?(ActiveSupport) && ActiveSupport.respond_to?(:on_load)
-  ActiveSupport.on_load(:active_record) do
-    require_relative 'aws_advanced_ruby_driver_wrapper/active_record/type_adapter_alias'
-
-    ActiveRecord::ConnectionAdapters.register(
-      'aws_postgresql',
-      'ActiveRecord::ConnectionAdapters::AwsPostgreSQLAdapter',
-      'aws_advanced_ruby_driver_wrapper/active_record/aws_postgresql_adapter'
-    )
-
-    ActiveRecord::ConnectionAdapters.register(
-      'aws_mysql2',
-      'ActiveRecord::ConnectionAdapters::AwsMysql2Adapter',
-      'aws_advanced_ruby_driver_wrapper/active_record/aws_mysql2_adapter'
-    )
-
-    ActiveRecord::ConnectionAdapters.register(
-      'aws_trilogy',
-      'ActiveRecord::ConnectionAdapters::AwsTrilogyAdapter',
-      'aws_advanced_ruby_driver_wrapper/active_record/aws_trilogy_adapter'
-    )
-  end
+  ActiveSupport.on_load(:active_record) { AwsAdvancedRubyDriverWrapper.register_active_record_adapters }
 end
 
 require_relative 'aws_advanced_ruby_driver_wrapper/active_record/type_adapter_alias' if defined?(ActiveRecord)
