@@ -57,6 +57,10 @@ module AwsAdvancedRubyDriverWrapper
         Services::HostService.validate_strategy!(@host_selector_strategy)
         @accessible_regions = Utils::AccessibleRegions.parse(props)
         @subscribed_methods = SUBSCRIBED_METHODS
+        @instance_host_pattern_set = [
+          PropertyDefinition::CLUSTER_INSTANCE_HOST_PATTERN,
+          PropertyDefinition::GLOBAL_CLUSTER_INSTANCE_HOST_PATTERNS
+        ].any? { |property| !property.get(props).to_s.strip.empty? }
 
         parse_role_props(props)
       end
@@ -68,7 +72,7 @@ module AwsAdvancedRubyDriverWrapper
         url_type = Utils::RdsUtils.identify_rds_type(host)
 
         # Wait for the cluster topology to be discovered before deciding, if the caller opted in.
-        wait_for_topology_if_configured if cluster_url?(url_type)
+        wait_for_topology_if_configured(host) if cluster_url?(url_type)
 
         # Classify a plain writer cluster URL as single-region, global-active, global-inactive, or unresolved.
         classification = url_type == Utils::RdsUrlType::RDS_WRITER_CLUSTER ? classify_writer_cluster(host) : nil
@@ -79,13 +83,21 @@ module AwsAdvancedRubyDriverWrapper
           return connect_with_retry(host_info, url_type, substitution_strategy, role_to_verify, driver_props, pipeline_callable)
         end
 
-        # Only cluster-type endpoints are candidates for substitution. A host the wrapper can't classify (IP, custom
-        # domain, ...) may still have its role verified when INITIAL_CONNECTION_VERIFY_ROLE is set explicitly; any
-        # other endpoint connects directly to the provided URL.
-        role_to_verify = unclassified_host_role_to_verify(host_info, url_type, role_to_verify)
-        return pipeline_callable.call if role_to_verify.nil?
+        # A host the wrapper can't classify (IP, custom domain, ...) is substituted, or has its role verified, only when
+        # INITIAL_CONNECTION_SUBSTITUTE_HOST or INITIAL_CONNECTION_VERIFY_ROLE is set explicitly. Any other endpoint
+        # connects directly to the provided URL.
+        return pipeline_callable.call unless unclassified_host?(host_info, url_type)
 
-        connect_with_retry(host_info, url_type, :none, role_to_verify, driver_props, pipeline_callable)
+        role_to_verify = unclassified_host_role_to_verify(role_to_verify, substitution_strategy)
+        return pipeline_callable.call if substitution_strategy == :none && role_to_verify.nil?
+
+        unless substitution_strategy == :none
+          validate_instance_host_pattern_set(host)
+          validate_role_matches_substitution(role_to_verify, substitution_strategy)
+          wait_for_topology_if_configured(host)
+        end
+
+        connect_with_retry(host_info, url_type, substitution_strategy, role_to_verify, driver_props, pipeline_callable)
       end
 
       private
@@ -185,7 +197,7 @@ module AwsAdvancedRubyDriverWrapper
         return original_host_info if substitution_strategy == :none
 
         candidate = select_candidate_host(original_host_info, url_type, substitution_strategy)
-        return candidate if candidate && Utils::RdsUtils.rds_instance?(candidate.host)
+        return candidate if candidate && instance_host?(candidate, original_host_info.host)
 
         # No instance URL available to substitute. This happens when topology hasn't been successfully queried yet.
         # Fall back to connecting via the initial endpoint.
@@ -199,18 +211,42 @@ module AwsAdvancedRubyDriverWrapper
       # endpoint is known, block up to the timeout for the topology monitor to discover instance URLs
       # before making substitution/verification decisions. Limitation: force_refresh_host_list returns
       # the initial host list when the dialect is not final, so topology may still be unavailable after waiting.
-      def wait_for_topology_if_configured
+      def wait_for_topology_if_configured(original_host)
         return unless @wait_for_topology_sec.positive?
-        return unless only_initial_endpoint_known?
+        return unless only_initial_endpoint_known?(original_host)
 
         host_service.force_refresh_host_list?(timeout_sec: @wait_for_topology_sec)
       end
 
       # True when the topology contains a single host that is not an instance URL, i.e. we only have
       # the initial connection endpoint and the topology has not been queried yet.
-      def only_initial_endpoint_known?
+      def only_initial_endpoint_known?(original_host)
         hosts = host_service.all_hosts
-        hosts.size <= 1 && hosts.none? { |h| Utils::RdsUtils.rds_instance?(h.host) }
+        hosts.size <= 1 && hosts.none? { |h| instance_host?(h, original_host) }
+      end
+
+      # Whether +host_info+ is a DB instance host that can be substituted for +original_host+. Instance hosts
+      # are RDS instance endpoints, unless +original_host+ isn't a recognized RDS endpoint: they are then built
+      # from the instance host pattern, which need not be an RDS host name, so any host other than a cluster
+      # endpoint or +original_host+ itself counts.
+      def instance_host?(host_info, original_host)
+        host = host_info&.host.to_s
+        return true if Utils::RdsUtils.rds_instance?(host)
+        # If the original host is an RDS endpoint, only RDS instance endpoints are substituted for it, and the check
+        # above already accepted those, so any other host is rejected. The looser checks below are only for an original
+        # host the wrapper can't classify (e.g. CNAME or IP), whose instance hosts may not be built from a host pattern.
+        return false if Utils::RdsUtils.identify_rds_type(original_host).rds?
+        # Without a pattern that applies, the topology's instance hosts are bare instance identifiers.
+        return false if instance_host_pattern_missing?
+
+        !Utils::RdsUtils.identify_rds_type(host).rds? && !host.casecmp?(original_host.to_s)
+      end
+
+      # Whether the host list provider reports that its instance hosts can't be built because no instance host
+      # pattern applies. Only known once the dialect has been resolved.
+      def instance_host_pattern_missing?
+        provider = host_service.host_list_provider
+        provider.respond_to?(:instance_host_pattern_missing?) && provider.instance_host_pattern_missing?
       end
 
       # True once real topology has been discovered: more than one host, or a single instance URL.
@@ -278,17 +314,59 @@ module AwsAdvancedRubyDriverWrapper
         role == :none ? nil : role
       end
 
-      # The role to verify on a host that isn't a cluster endpoint, or nil to connect without verification.
-      # Only a host the wrapper can't classify, such as a custom domain or an IP address, is verified, and only
-      # when INITIAL_CONNECTION_VERIFY_ROLE is set explicitly: the host may be a CNAME for a cluster endpoint
-      # whose DNS briefly points at the wrong instance after a failover, but the wrapper can't tell which role
-      # the host is meant to reach.
+      # Whether +host_info+ is a host the wrapper can't classify, such as a custom domain or an IP address. It may
+      # be a CNAME for a cluster endpoint whose DNS briefly points at the wrong instance after a failover, but the
+      # wrapper can't tell which role the host is meant to reach, so it substitutes or verifies only when asked to.
+      def unclassified_host?(host_info, url_type)
+        host_info&.host_specified? == true && !url_type.rds?
+      end
+
+      # The role to verify on a host the wrapper can't classify, or nil to connect without verification. An explicit
+      # INITIAL_CONNECTION_VERIFY_ROLE wins. Otherwise the role an explicit INITIAL_CONNECTION_SUBSTITUTE_HOST
+      # substitutes is verified, as for cluster endpoints, since the substitute may have changed role since the
+      # topology was read.
       #
       # @param explicit_role [Symbol, nil] the normalized role from #determine_role_to_verify
-      def unclassified_host_role_to_verify(host_info, url_type, explicit_role)
-        return nil if url_type.rds? || !host_info&.host_specified?
+      # @param substitution_strategy [Symbol] the explicit substitution, or :none
+      def unclassified_host_role_to_verify(explicit_role, substitution_strategy)
+        return explicit_role if @explicit_verify_role
 
-        explicit_role
+        case substitution_strategy
+        when :substitute_writer then Host::HostRole::WRITER
+        when :substitute_reader then Host::HostRole::READER
+        end
+      end
+
+      # Instance hosts for a host the wrapper can't classify can only be built from an instance host pattern, so
+      # substitution without one would connect to bare instance identifiers.
+      #
+      # @raise [Errors::AwsError] if no instance host pattern is set, or the one set doesn't apply to the cluster
+      def validate_instance_host_pattern_set(host)
+        return if @instance_host_pattern_set && !instance_host_pattern_missing?
+
+        raise Errors::AwsError,
+              "#{PropertyDefinition::INITIAL_CONNECTION_SUBSTITUTE_HOST.name} is set, but the connection host '#{host}' " \
+              "is not a recognized RDS endpoint and #{PropertyDefinition::CLUSTER_INSTANCE_HOST_PATTERN.name} is not set, " \
+              'so DB instance hosts cannot be built from the cluster topology. ' \
+              "Set #{PropertyDefinition::CLUSTER_INSTANCE_HOST_PATTERN.name} to a DNS pattern that resolves to the " \
+              "cluster's instances (for example, '?.XXX.us-east-1.rds.amazonaws.com'; for a Global Database, set " \
+              "#{PropertyDefinition::GLOBAL_CLUSTER_INSTANCE_HOST_PATTERNS.name} instead), or unset " \
+              "#{PropertyDefinition::INITIAL_CONNECTION_SUBSTITUTE_HOST.name}."
+      end
+
+      # On a cluster endpoint, the endpoint type rules out a verify role that contradicts the substitution. A host the
+      # wrapper can't classify has no type, so a contradiction is rejected here: every attempt would substitute a
+      # host with the wrong role and retry until the timeout.
+      #
+      # @raise [Errors::AwsError] if an explicit verify role contradicts the substituted role
+      def validate_role_matches_substitution(role_to_verify, substitution_strategy)
+        substituted_role = substitution_strategy == :substitute_writer ? Host::HostRole::WRITER : Host::HostRole::READER
+        return if role_to_verify.nil? || role_to_verify == substituted_role
+
+        raise Errors::AwsError,
+              "#{PropertyDefinition::INITIAL_CONNECTION_VERIFY_ROLE.name}: '#{role_to_verify}' contradicts " \
+              "#{PropertyDefinition::INITIAL_CONNECTION_SUBSTITUTE_HOST.name}: '#{substituted_role}'. " \
+              "Set them to the same role, or set #{PropertyDefinition::INITIAL_CONNECTION_VERIFY_ROLE.name} to 'none'."
       end
 
       def resolve_verify_role(url_type, classification, substitution_strategy)
