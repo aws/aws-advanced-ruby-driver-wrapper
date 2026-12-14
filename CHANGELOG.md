@@ -3,7 +3,7 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project adheres to [Semantic Versioning](https://semver.org/#semantic-versioning-200).
 
-## [1.2.0] - 2026-12-10
+## [1.2.0] - 2026-12-15
 
 ### :magic_wand: Added
 - The ActiveRecord adapters (`aws_postgresql`, `aws_mysql2`, `aws_trilogy`) now let ActiveRecord re-run a query it marks safe to repeat (`find`, `find_by`, reads built only from Arel, and `BEGIN`) after a `FailoverSuccessError` or `ConnectionLifetimeSuccessError`, instead of raising it, as ActiveRecord already does after reconnecting a dropped connection with the stock adapters. The query runs again on the new connection, up to ActiveRecord's `connection_retries` (default 1) and within its `retry_deadline`, which counts the failover time. Writes, raw SQL, and queries with SQL fragments still raise. Nothing is re-run once ActiveRecord has begun a transaction on the server or once the application has used the connection's `raw_connection` directly, the cases where ActiveRecord would not reconnect and re-run a query either, and the `BEGIN` of a transaction with an isolation level is not re-run either, because the level may have been set by a statement of its own on the old connection ([PR #275](https://github.com/aws/aws-advanced-ruby-driver-wrapper/pull/275)).
@@ -99,6 +99,7 @@ The Amazon Web Services (AWS) Advanced Ruby Driver Wrapper allows an application
 - [Initial Connection Strategy Plugin](https://aws.github.io/aws-advanced-wrapper-docs/ruby/using-plugins/initial-connection-strategy).
 - [KMS Encryption Plugin](https://aws.github.io/aws-advanced-wrapper-docs/ruby/using-plugins/kms-encryption).
 
+[1.2.0]: https://github.com/aws/aws-advanced-ruby-driver-wrapper/releases/tag/v1.2.0
 [1.1.0]: https://github.com/aws/aws-advanced-ruby-driver-wrapper/releases/tag/v1.1.0
 [1.0.1]: https://github.com/aws/aws-advanced-ruby-driver-wrapper/releases/tag/v1.0.1
 [1.0.0]: https://github.com/aws/aws-advanced-ruby-driver-wrapper/releases/tag/v1.0.0
