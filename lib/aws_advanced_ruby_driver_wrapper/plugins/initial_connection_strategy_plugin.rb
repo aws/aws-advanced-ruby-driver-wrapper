@@ -94,7 +94,7 @@ module AwsAdvancedRubyDriverWrapper
         deadline = monotonic_time + @retry_timeout_sec
         conn = nil
         success = false
-        stale_dns_error = nil
+        redirect_error = nil
 
         begin
           while monotonic_time < deadline
@@ -156,9 +156,9 @@ module AwsAdvancedRubyDriverWrapper
               end
 
               # A plugin further down the pipeline found a reader where the writer is expected and couldn't
-              # redirect it. Retry, since DNS may catch up before the deadline.
-              if e.is_a?(Errors::StaleDnsError) && role_to_verify == Host::HostRole::WRITER
-                stale_dns_error = e
+              # redirect it. Retry, since DNS may catch up, or the topology become known, before the deadline.
+              if e.is_a?(Errors::WriterRedirectFailedError) && role_to_verify == Host::HostRole::WRITER
+                redirect_error = e
                 logger.debug("#{e.message}; retrying")
                 sleep(@retry_interval_sec)
                 next
@@ -173,8 +173,8 @@ module AwsAdvancedRubyDriverWrapper
 
         timeout_message = "Initial connection strategy timed out after #{@retry_timeout_sec}s. " \
                           "Substitution: #{substitution_strategy}, verification: #{role_to_verify}"
-        # Keep the cause, which may say how to fix the configuration, when the last attempts found stale DNS.
-        raise Errors::StaleDnsError, "#{timeout_message}. #{stale_dns_error.message}" if stale_dns_error
+        # Keep the cause, which may say how to fix the configuration, when a redirect to the writer failed.
+        raise Errors::WriterRedirectFailedError, "#{timeout_message}. #{redirect_error.message}" if redirect_error
 
         raise Errors::AwsError, timeout_message
       end

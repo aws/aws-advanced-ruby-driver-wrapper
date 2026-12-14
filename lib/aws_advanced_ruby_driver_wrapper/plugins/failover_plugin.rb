@@ -592,8 +592,8 @@ module AwsAdvancedRubyDriverWrapper
         host_service.force_refresh_host_list?(verify_writer: false, timeout_sec: 5.0)
         writer = redirect_target(conn, host_info)
 
-        # Attempt to correct the stale DNS problem by connecting to the writer instance.
-        logger.debug { "Stale DNS data detected. Opening a connection to #{writer.host}" }
+        # The host's DNS likely still points at the old writer. Connect to the writer instance instead.
+        logger.debug { "#{host_info.host} resolved to a reader. Opening a connection to the writer instance #{writer.host}" }
         begin
           writer_conn = @service_container.plugin_manager.connect(writer, driver_props, false, plugin_to_skip: self)
         rescue StandardError
@@ -610,22 +610,23 @@ module AwsAdvancedRubyDriverWrapper
       # The writer instance to redirect a reader connection +conn+, opened to +host_info+, to. Closes +conn+ and
       # raises when there is none.
       #
-      # @raise [Errors::StaleDnsError] if the topology has no writer instance the wrapper can connect to
+      # @raise [Errors::WriterRedirectFailedError] if the topology has no writer instance the wrapper can connect to
       # @raise [Errors::AwsError] if the writer is not in the allowed hosts
       def redirect_target(conn, host_info)
-        stale_dns = "Stale DNS detected - a writer was requested, but #{host_info.host} resolved to a reader"
+        failed = "A writer was required, but #{host_info.host} resolved to a reader, and the connection could not be " \
+                 'redirected to the writer instance'
         if instance_host_pattern_missing?
           # The topology's instance hosts are bare instance identifiers, which can't be connected to.
           close_quietly(conn)
-          raise Errors::StaleDnsError,
-                "#{stale_dns}. #{missing_instance_host_pattern_problem(host_info.host)}. #{missing_instance_host_pattern_fix}"
+          raise Errors::WriterRedirectFailedError,
+                "#{failed}. #{missing_instance_host_pattern_problem(host_info.host)}. #{missing_instance_host_pattern_fix}"
         end
 
         writer = host_service.all_hosts.find { |h| h.role == Host::HostRole::WRITER }
         if writer.nil? || Utils::RdsUtils.rds_cluster_dns?(writer.host) || same_host?(writer, host_info)
-          # Writer instance endpoint not found - unable to redirect.
+          # The topology has no writer instance yet, typically because it only lists the connection host itself.
           close_quietly(conn)
-          raise Errors::StaleDnsError, stale_dns
+          raise Errors::WriterRedirectFailedError, "#{failed}: the cluster topology is not known yet"
         end
 
         unless host_service.hosts.any? { |h| h.host_and_port == writer.host_and_port }

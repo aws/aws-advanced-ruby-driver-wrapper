@@ -321,7 +321,7 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::InitialConnectionStrategyP
         allow(mock_db_dialect).to receive(:host_role).and_return(host_role::READER)
 
         expect { plugin.connect(make_host_info(custom_domain_host), {}, true, pipeline_callable) }
-          .to raise_error(errors::AwsError, /timed out/) { |e| expect(e).not_to be_a(errors::StaleDnsError) }
+          .to raise_error(errors::AwsError, /timed out/) { |e| expect(e).not_to be_a(errors::WriterRedirectFailedError) }
       end
 
       it 'does not verify an RDS instance endpoint' do
@@ -337,15 +337,17 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::InitialConnectionStrategyP
       end
     end
 
-    context 'when a plugin further down the pipeline raises StaleDnsError' do
-      let(:stale_dns_error) { errors::StaleDnsError.new('Stale DNS detected - set cluster_instance_host_pattern') }
+    context 'when a plugin further down the pipeline raises WriterRedirectFailedError' do
+      let(:redirect_error) do
+        errors::WriterRedirectFailedError.new('A writer was required, but it could not be redirected - set cluster_instance_host_pattern')
+      end
 
       it 'retries until the connection reaches the writer' do
         plugin = build_plugin(initial_connection_verify_role: 'writer', **fast_retry)
         attempts = 0
         flaky_pipeline = lambda do
           attempts += 1
-          raise stale_dns_error if attempts == 1
+          raise redirect_error if attempts == 1
 
           mock_connection
         end
@@ -354,10 +356,10 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::InitialConnectionStrategyP
         expect(attempts).to eq(2)
       end
 
-      it 'raises StaleDnsError with the cause on timeout' do
+      it 'raises WriterRedirectFailedError with the cause on timeout' do
         plugin = build_plugin(initial_connection_verify_role: 'writer', **fast_retry)
-        expect { plugin.connect(make_host_info(custom_domain_host), {}, true, -> { raise stale_dns_error }) }
-          .to raise_error(errors::StaleDnsError, /timed out.*cluster_instance_host_pattern/)
+        expect { plugin.connect(make_host_info(custom_domain_host), {}, true, -> { raise redirect_error }) }
+          .to raise_error(errors::WriterRedirectFailedError, /timed out.*cluster_instance_host_pattern/)
       end
 
       it 'does not retry when the writer role is not being verified' do
@@ -365,24 +367,24 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::InitialConnectionStrategyP
         attempts = 0
         failing_pipeline = lambda do
           attempts += 1
-          raise stale_dns_error
+          raise redirect_error
         end
 
         expect { plugin.connect(make_host_info(custom_domain_host), {}, true, failing_pipeline) }
-          .to raise_error(stale_dns_error)
+          .to raise_error(redirect_error)
         expect(attempts).to eq(1)
       end
 
-      it 'passes StaleDnsError through when the role is not verified' do
+      it 'passes WriterRedirectFailedError through when the role is not verified' do
         plugin = build_plugin(**fast_retry)
         attempts = 0
         failing_pipeline = lambda do
           attempts += 1
-          raise stale_dns_error
+          raise redirect_error
         end
 
         expect { plugin.connect(make_host_info(custom_domain_host), {}, true, failing_pipeline) }
-          .to raise_error(stale_dns_error)
+          .to raise_error(redirect_error)
         expect(attempts).to eq(1)
       end
 
@@ -392,7 +394,7 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::InitialConnectionStrategyP
         attempts = 0
         flaky_pipeline = lambda do
           attempts += 1
-          raise stale_dns_error if attempts == 1
+          raise redirect_error if attempts == 1
 
           mock_connection
         end

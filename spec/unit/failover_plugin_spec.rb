@@ -641,12 +641,13 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::FailoverPlugin do
           .to raise_error(AwsAdvancedRubyDriverWrapper::Errors::AwsError, /not in allowed hosts/)
       end
 
-      it 'raises StaleDnsError and closes the reader connection when the topology has no writer instance' do
+      it 'raises WriterRedirectFailedError and closes the reader connection when the topology has no writer instance' do
         allow(host_service).to receive(:all_hosts).and_return([])
         expect(plugin_manager).not_to receive(:connect)
         expect(driver_dialect).to receive(:close_connection).with(connection)
         expect { plugin.connect(writer_cluster_host, props, true, pipeline_callable) }
-          .to raise_error(AwsAdvancedRubyDriverWrapper::Errors::StaleDnsError, /my-cluster\.cluster-xyz.*resolved to a reader/)
+          .to raise_error(AwsAdvancedRubyDriverWrapper::Errors::WriterRedirectFailedError,
+                          /my-cluster\.cluster-xyz.*resolved to a reader.*the cluster topology is not known yet/)
       end
     end
 
@@ -694,7 +695,7 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::FailoverPlugin do
           expect(plugin_manager).not_to receive(:connect)
           expect(driver_dialect).to receive(:close_connection).with(connection)
           expect { plugin.connect(custom_domain_host, props, true, pipeline_callable) }
-            .to raise_error(AwsAdvancedRubyDriverWrapper::Errors::StaleDnsError, /db\.example\.internal resolved to a reader/)
+            .to raise_error(AwsAdvancedRubyDriverWrapper::Errors::WriterRedirectFailedError, /db\.example\.internal resolved to a reader/)
         end
 
         context 'when cluster_instance_host_pattern is missing' do
@@ -704,7 +705,7 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::FailoverPlugin do
             expect(plugin_manager).not_to receive(:connect)
             expect(driver_dialect).to receive(:close_connection).with(connection)
             expect { plugin.connect(custom_domain_host, props, true, pipeline_callable) }
-              .to raise_error(AwsAdvancedRubyDriverWrapper::Errors::StaleDnsError, /cluster_instance_host_pattern/)
+              .to raise_error(AwsAdvancedRubyDriverWrapper::Errors::WriterRedirectFailedError, /cluster_instance_host_pattern/)
           end
         end
 
