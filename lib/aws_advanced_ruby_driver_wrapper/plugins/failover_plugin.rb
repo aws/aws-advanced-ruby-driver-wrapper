@@ -638,14 +638,15 @@ module AwsAdvancedRubyDriverWrapper
         writer
       end
 
-      # Whether a new connection to +host_info+ must be checked for the writer role. A writer cluster
-      # endpoint is always checked, since its DNS can briefly point at the old writer after a failover. A
-      # host the wrapper can't classify, such as a custom domain or an IP address, may be a CNAME for a
-      # writer cluster endpoint, so it is checked only when the application explicitly set
-      # failover_mode to strict_writer.
+      # Whether a new connection to +host_info+ must be checked for the writer role. A writer cluster endpoint or
+      # a Global Database writer endpoint is always checked, since its DNS can briefly point at the old writer after
+      # a failover or switchover. A host the wrapper can't classify, such as a custom domain or an IP address, may
+      # be a CNAME for a writer cluster endpoint, so it is checked only when the application explicitly set
+      # failover_mode to strict_writer. Other RDS endpoints are not checked: they either aren't meant to reach the
+      # writer, point at a fixed instance, or route statements to member clusters the wrapper can't redirect to.
       def verify_writer_role?(host_info)
         url_type = Utils::RdsUtils.identify_rds_type(host_info&.host)
-        return true if url_type == Utils::RdsUrlType::RDS_WRITER_CLUSTER
+        return true if [Utils::RdsUrlType::RDS_WRITER_CLUSTER, Utils::RdsUrlType::RDS_GLOBAL_WRITER_CLUSTER].include?(url_type)
 
         @explicit_strict_writer == true && host_info&.host_specified? == true && !url_type.rds?
       end
