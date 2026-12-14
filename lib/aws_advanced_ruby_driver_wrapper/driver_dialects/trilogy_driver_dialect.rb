@@ -19,7 +19,8 @@ require_relative 'mysql_driver_dialect'
 module AwsAdvancedRubyDriverWrapper
   module DriverDialects
     # The trilogy driver speaks the same MySQL protocol and grammar as mysql2, so everything that
-    # depends only on the server is inherited. What is overridden is how the driver itself is called.
+    # depends only on the server is inherited, including the close-once locking in close_connection.
+    # What is overridden is how the driver itself is called.
     class TrilogyDriverDialect < MysqlDriverDialect
       # The trilogy calls that talk to the server and that failover should cover. The failover, Blue/Green
       # and Custom Endpoint plugins subscribe to exactly these, and a call that is not listed here and

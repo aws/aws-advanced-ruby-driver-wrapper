@@ -150,6 +150,62 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::DriverDialects::Mysql2DriverDialect
     end
   end
 
+  describe '#close_connection called from several threads' do
+    # A stand-in whose close is slow and records overlapping or repeated calls, like a real client would crash on.
+    let(:fake_client_class) do
+      Class.new do
+        attr_reader :close_calls, :max_concurrent
+
+        def initialize
+          @closed = false
+          @close_calls = 0
+          @active = 0
+          @max_concurrent = 0
+          @counter_lock = Mutex.new
+        end
+
+        def closed? = @closed
+
+        def close
+          @counter_lock.synchronize do
+            @close_calls += 1
+            @active += 1
+            @max_concurrent = [@max_concurrent, @active].max
+          end
+          sleep 0.05
+          @closed = true
+          @counter_lock.synchronize { @active -= 1 }
+        end
+      end
+    end
+
+    it 'closes the connection exactly once and never concurrently' do
+      client = fake_client_class.new
+      threads = Array.new(8) { Thread.new { dialect.close_connection(client) } }
+      threads.each(&:join)
+
+      expect(client.close_calls).to eq(1)
+      expect(client.max_concurrent).to eq(1)
+    end
+
+    it 'is shared across dialect instances' do
+      client = fake_client_class.new
+      other = described_class.new
+      threads = [dialect, other, dialect, other].map { |d| Thread.new { d.close_connection(client) } }
+      threads.each(&:join)
+
+      expect(client.close_calls).to eq(1)
+    end
+
+    it 'ignores a connection that is already closed' do
+      client = fake_client_class.new
+      client.close
+      dialect.close_connection(client)
+
+      expect(client.close_calls).to eq(1)
+    end
+  end
+
   describe '#with_query_timeout' do
     it 'yields unchanged, since mysql2 bounds reads with read_timeout' do
       expect(dialect.with_query_timeout(double('Connection'), close_on_timeout: true, timeout_sec: 5) { :result }).to eq(:result)
