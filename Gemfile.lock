@@ -53,7 +53,7 @@ GEM
       aws-eventstream (~> 1, >= 1.0.2)
     base64 (0.3.0)
     benchmark-ips (2.15.1)
-    bigdecimal (4.1.3)
+    bigdecimal (4.1.4)
     concurrent-ruby (1.3.8)
     connection_pool (3.0.2)
     debug (1.11.1)
@@ -63,20 +63,15 @@ GEM
     dotenv (3.2.0)
     drb (2.2.3)
     erb (6.0.7)
-    google-protobuf (4.36.2)
-      bigdecimal
+    google-protobuf (4.37.0)
       rake (~> 13.3)
-    google-protobuf (4.36.2-aarch64-linux-gnu)
-      bigdecimal
+    google-protobuf (4.37.0-aarch64-linux-gnu)
       rake (~> 13.3)
-    google-protobuf (4.36.2-arm64-darwin)
-      bigdecimal
+    google-protobuf (4.37.0-arm64-darwin)
       rake (~> 13.3)
-    google-protobuf (4.36.2-x64-mingw-ucrt)
-      bigdecimal
+    google-protobuf (4.37.0-x64-mingw-ucrt)
       rake (~> 13.3)
-    google-protobuf (4.36.2-x86_64-linux-gnu)
-      bigdecimal
+    google-protobuf (4.37.0-x86_64-linux-gnu)
       rake (~> 13.3)
     googleapis-common-protos-types (1.25.0)
       google-protobuf (~> 4.26)
@@ -148,12 +143,12 @@ GEM
     parser (3.3.14.0)
       ast (~> 2.4.1)
       racc
-    pg (1.7.0)
-    pg (1.7.0-aarch64-linux)
-    pg (1.7.0-arm64-darwin)
-    pg (1.7.0-x64-mingw-ucrt)
-    pg (1.7.0-x86_64-linux)
-    pg_query (6.2.5)
+    pg (1.7.1)
+    pg (1.7.1-aarch64-linux)
+    pg (1.7.1-arm64-darwin)
+    pg (1.7.1-x64-mingw-ucrt)
+    pg (1.7.1-x86_64-linux)
+    pg_query (18.1.0)
       google-protobuf (>= 4.34.0)
     pp (0.6.4)
       prettyprint
@@ -280,7 +275,7 @@ CHECKSUMS
   aws_advanced_ruby_driver_wrapper (1.2.0)
   base64 (0.3.0) sha256=27337aeabad6ffae05c265c450490628ef3ebd4b67be58257393227588f5a97b
   benchmark-ips (2.15.1) sha256=07a1a9f3c6105ecaf68c174fc3fbcddd71a0e9ada6236ae03093a0dcfd812d59
-  bigdecimal (4.1.3) sha256=61ebe1e5e559bdc3cc6f2c0ee7f427321fc838f59611c294356eb04d6e21cf66
+  bigdecimal (4.1.4) sha256=786b23cdc1f7d300c68400d618781cf8c812a5eceb657e7792774569a8cae593
   concurrent-ruby (1.3.8) sha256=b2f1be836e968ccc78ccfce277ea79c72a88633f22306782c16ff23fb415d1e1
   connection_pool (3.0.2) sha256=33fff5ba71a12d2aa26cb72b1db8bba2a1a01823559fb01d29eb74c286e62e0a
   debug (1.11.1) sha256=2e0b0ac6119f2207a6f8ac7d4a73ca8eb4e440f64da0a3136c30343146e952b6
@@ -288,11 +283,11 @@ CHECKSUMS
   dotenv (3.2.0) sha256=e375b83121ea7ca4ce20f214740076129ab8514cd81378161f11c03853fe619d
   drb (2.2.3) sha256=0b00d6fdb50995fe4a45dea13663493c841112e4068656854646f418fda13373
   erb (6.0.7) sha256=c5ca6dc25b0ef974a44dc8f59fe847577122483b1968a38dec305c60bf91ee92
-  google-protobuf (4.36.2) sha256=2f8daff50ae14aad36ab0ccdcf284065fa71d726c444efe114e6db82ffe62494
-  google-protobuf (4.36.2-aarch64-linux-gnu) sha256=c3279ec6eaa59f6ed6276eda2a33cffb4306471183ab79a332e698b8564f5169
-  google-protobuf (4.36.2-arm64-darwin) sha256=f70d810e6bbab9d8ad9c1d5fd685a21de4c10ad3ad32efb9455e17e5b1286917
-  google-protobuf (4.36.2-x64-mingw-ucrt) sha256=02b55d56c1c56a58a5e1cc3a7dda87e97343574ea5aa4f0e503379ba2647bbd1
-  google-protobuf (4.36.2-x86_64-linux-gnu) sha256=d25a820873e423f1d209ae8c672a4a28b019e2429debd0901d26670a0b4e14db
+  google-protobuf (4.37.0) sha256=405b47025fdb1cd733a5d9fe5e44d8221efa8ee0b3fc58830c4239bff63a6834
+  google-protobuf (4.37.0-aarch64-linux-gnu) sha256=0fc9705adb08d90784c202c4d85c7cdba196342d62634012f1515a83e4449689
+  google-protobuf (4.37.0-arm64-darwin) sha256=3bc38a326e9cf10aaf9dec6088cda6bfd5e59d9b8a1b5c4c2999965752710a46
+  google-protobuf (4.37.0-x64-mingw-ucrt) sha256=5f1839b9e0030c0e6487282ff43e958aee9d6cd708e45c73b1b70b46ac96cfad
+  google-protobuf (4.37.0-x86_64-linux-gnu) sha256=53aeb6985838d39d7ef07afe046adac0b8d7f140b66db829c1a93583b2432596
   googleapis-common-protos-types (1.25.0) sha256=3eac7998e9e52f506d5a68d944284b8d2f6d65d744ab92a0cdd269198a009d15
   i18n (1.15.2) sha256=00f9eb62412fe593b2a65a97daa75300d37abb8f7202ec748e94b6d46a9dd1b5
   io-console (0.8.2) sha256=d6e3ae7a7cc7574f4b8893b4fca2162e57a825b223a177b7afa236c5ef9814cc
@@ -317,12 +312,12 @@ CHECKSUMS
   opentelemetry-semantic_conventions (1.45.0) sha256=f6a5b5187d3421e125576692be2a1cfd510d07a9abff81a1e71c67dc1a835cb5
   parallel (2.3.0) sha256=f75a3e904101ce6a1ccb6b8dc800cbafd42166d83330192438dcf29395167a6f
   parser (3.3.14.0) sha256=62f8f76af7b919425ee2d811880e9dcb8011ab40bfd59970dfb583141697e58f
-  pg (1.7.0) sha256=f7b536501284e883d4c9ef86dbde0313063e4aaafc23575b0017b0d572a26afb
-  pg (1.7.0-aarch64-linux) sha256=101dd3a261000eb64b03ff41a5890674b735b626dbdce88652969b59fb0b1157
-  pg (1.7.0-arm64-darwin) sha256=9fa895bbe28bdd579b83ccc80464c01d1015ea7549a7919134c9f8f10c060e4b
-  pg (1.7.0-x64-mingw-ucrt) sha256=49294a4fe50746289f67a3eccccba32bcd65d52c39429e4a2bc7ea37b29583fe
-  pg (1.7.0-x86_64-linux) sha256=d0a24f448b3c874c8b2658d4efbbbefce7315c228ede84f6f6f42089d1d704b6
-  pg_query (6.2.5) sha256=2117d4228c3c1359afca62fddba6ce5d8c56bf5e0eff148e2f2bf5292bcd676d
+  pg (1.7.1) sha256=e03adf331a67554b3123289a562878089f630d434a00c6980098ef54c2a70f42
+  pg (1.7.1-aarch64-linux) sha256=0f948a6a3d9d2efe22bbcd85a41d43b7dc2e576da18f6348c014fece0fed6c5b
+  pg (1.7.1-arm64-darwin) sha256=5b50373b222910a1020da446e1536c6628824b6588644dcc29e070cb245d5502
+  pg (1.7.1-x64-mingw-ucrt) sha256=e565b8885ad3f887e5548b21aad8dc344817ff73284a8673d792d54836cb188e
+  pg (1.7.1-x86_64-linux) sha256=38fb454ea0858eb76585c93807bfc4c7660d8edca7f098cdb422368511ba5c2f
+  pg_query (18.1.0) sha256=60eb8aa4774d0b978646e573b1be041665e0a61119fbb3655249c848a7643a6c
   pp (0.6.4) sha256=dfcb0fce700c41456265922884f9fe195d7fbb0674a3578e6c0f69588e82b570
   prettyprint (0.2.0) sha256=2bc9e15581a94742064a3cc8b0fb9d45aae3d03a1baa6ef80922627a0766f193
   prism (2.1.0) sha256=1c0a7c6dea0e93183390fb123f007564dbe663198e2f86ad87204151147601f3
