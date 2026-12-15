@@ -19,11 +19,14 @@ require_relative '../postgresql'
 require_relative '../errors'
 require_relative 'type_adapter_alias'
 require_relative 'aws_connection_handler'
+require_relative 'aws_retryable_query_errors'
 require_relative 'aws_action_cable_postgresql_support'
 
 module ActiveRecord
   module ConnectionAdapters
     class AwsPostgreSQLAdapter < PostgreSQLAdapter
+      include AwsRetryableQueryErrors
+
       # ActiveRecord uses :username and :database, but the PG gem expects :user and :dbname.
       # The parent adapter translates these in @connection_parameters, but also strips
       # non-PG keys (including wrapper properties) via slice!. Since we rebuild from @config

@@ -63,7 +63,8 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::InitialConnectionStrategyP
   let(:mock_host_service) do
     double('HostService',
            all_hosts: [writer_host_info, reader_host_info],
-           hosts: [writer_host_info, reader_host_info])
+           hosts: [writer_host_info, reader_host_info],
+           host_list_provider: nil)
   end
   let(:mock_plugin_manager) { double('PluginManager') }
   let(:mock_service_container) do
@@ -260,6 +261,352 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::InitialConnectionStrategyP
 
       result = plugin.connect(make_host_info(global_writer_host), {}, true, pipeline_callable)
       expect(result).to eq(mock_connection)
+    end
+  end
+
+  describe '#connect with a custom domain or IP address' do
+    let(:custom_domain_host) { 'db.example.internal' }
+    let(:fast_retry) { { initial_connection_retry_timeout_sec: 0.05, initial_connection_retry_interval_sec: 0.01 } }
+
+    it 'connects without verification when initial_connection_verify_role is not set' do
+      plugin = build_plugin
+      expect(plugin.connect(make_host_info(custom_domain_host), {}, true, pipeline_callable)).to eq(mock_connection)
+      expect(mock_db_dialect).not_to have_received(:host_role)
+    end
+
+    it 'ignores failover_mode, which only the failover plugin acts on' do
+      plugin = build_plugin(failover_mode: 'strict_writer')
+      expect(plugin.connect(make_host_info(custom_domain_host), {}, true, pipeline_callable)).to eq(mock_connection)
+      expect(mock_db_dialect).not_to have_received(:host_role)
+    end
+
+    it 'connects without verification when initial_connection_verify_role is none' do
+      plugin = build_plugin(initial_connection_verify_role: 'none')
+      expect(plugin.connect(make_host_info(custom_domain_host), {}, true, pipeline_callable)).to eq(mock_connection)
+      expect(mock_db_dialect).not_to have_received(:host_role)
+    end
+
+    it 'verifies the reader role when initial_connection_verify_role is reader' do
+      plugin = build_plugin(initial_connection_verify_role: 'reader')
+      allow(mock_db_dialect).to receive(:host_role).and_return(host_role::READER)
+
+      expect(plugin.connect(make_host_info(custom_domain_host), {}, true, pipeline_callable)).to eq(mock_connection)
+      expect(mock_db_dialect).to have_received(:host_role).with(mock_connection)
+    end
+
+    context 'with initial_connection_verify_role set to writer' do
+      it 'verifies the writer role through the original host without substituting' do
+        plugin = build_plugin(initial_connection_verify_role: 'writer')
+        expect(mock_plugin_manager).not_to receive(:connect)
+
+        expect(plugin.connect(make_host_info(custom_domain_host), {}, true, pipeline_callable)).to eq(mock_connection)
+        expect(mock_db_dialect).to have_received(:host_role).with(mock_connection)
+      end
+
+      it 'verifies an IP address host' do
+        plugin = build_plugin(initial_connection_verify_role: 'writer')
+        plugin.connect(make_host_info('10.0.0.12'), {}, true, pipeline_callable)
+        expect(mock_db_dialect).to have_received(:host_role).with(mock_connection)
+      end
+
+      it 'retries until the host resolves to the writer' do
+        plugin = build_plugin(initial_connection_verify_role: 'writer', **fast_retry)
+        allow(mock_db_dialect).to receive(:host_role).and_return(host_role::READER, host_role::WRITER)
+
+        expect(mock_driver_dialect).to receive(:close_connection).with(mock_connection).once
+        expect(plugin.connect(make_host_info(custom_domain_host), {}, true, pipeline_callable)).to eq(mock_connection)
+      end
+
+      it 'times out when the host keeps resolving to a reader' do
+        plugin = build_plugin(initial_connection_verify_role: 'writer', **fast_retry)
+        allow(mock_db_dialect).to receive(:host_role).and_return(host_role::READER)
+
+        expect { plugin.connect(make_host_info(custom_domain_host), {}, true, pipeline_callable) }
+          .to raise_error(errors::AwsError, /timed out/) { |e| expect(e).not_to be_a(errors::WriterRedirectFailedError) }
+      end
+
+      it 'does not verify an RDS instance endpoint' do
+        plugin = build_plugin(initial_connection_verify_role: 'writer')
+        plugin.connect(make_host_info(instance_host), {}, true, pipeline_callable)
+        expect(mock_db_dialect).not_to have_received(:host_role)
+      end
+
+      it 'does not verify when no host is specified' do
+        plugin = build_plugin(initial_connection_verify_role: 'writer')
+        plugin.connect(make_host_info(AwsAdvancedRubyDriverWrapper::Host::HostInfo::NO_HOST), {}, true, pipeline_callable)
+        expect(mock_db_dialect).not_to have_received(:host_role)
+      end
+    end
+
+    context 'when a plugin further down the pipeline raises WriterRedirectFailedError' do
+      let(:redirect_error) do
+        errors::WriterRedirectFailedError.new('A writer was required, but it could not be redirected - set cluster_instance_host_pattern')
+      end
+
+      it 'retries until the connection reaches the writer' do
+        plugin = build_plugin(initial_connection_verify_role: 'writer', **fast_retry)
+        attempts = 0
+        flaky_pipeline = lambda do
+          attempts += 1
+          raise redirect_error if attempts == 1
+
+          mock_connection
+        end
+
+        expect(plugin.connect(make_host_info(custom_domain_host), {}, true, flaky_pipeline)).to eq(mock_connection)
+        expect(attempts).to eq(2)
+      end
+
+      it 'raises WriterRedirectFailedError with the cause on timeout' do
+        plugin = build_plugin(initial_connection_verify_role: 'writer', **fast_retry)
+        expect { plugin.connect(make_host_info(custom_domain_host), {}, true, -> { raise redirect_error }) }
+          .to raise_error(errors::WriterRedirectFailedError, /timed out.*cluster_instance_host_pattern/)
+      end
+
+      it 'does not report an earlier redirect failure when the last attempt failed for another reason' do
+        plugin = build_plugin(initial_connection_verify_role: 'writer', **fast_retry)
+        network_error = StandardError.new('network down')
+        allow(mock_dialect_service).to receive(:network_error?) { |e| e.equal?(network_error) }
+        attempts = 0
+        pipeline = lambda do
+          attempts += 1
+          raise(attempts == 1 ? redirect_error : network_error)
+        end
+
+        expect { plugin.connect(make_host_info(custom_domain_host), {}, true, pipeline) }
+          .to raise_error(errors::AwsError, /timed out/) { |e| expect(e).not_to be_a(errors::WriterRedirectFailedError) }
+        expect(attempts).to be > 1
+      end
+
+      it 'does not retry when the writer role is not being verified' do
+        plugin = build_plugin(initial_connection_verify_role: 'reader', **fast_retry)
+        attempts = 0
+        failing_pipeline = lambda do
+          attempts += 1
+          raise redirect_error
+        end
+
+        expect { plugin.connect(make_host_info(custom_domain_host), {}, true, failing_pipeline) }
+          .to raise_error(redirect_error)
+        expect(attempts).to eq(1)
+      end
+
+      it 'passes WriterRedirectFailedError through when the role is not verified' do
+        plugin = build_plugin(**fast_retry)
+        attempts = 0
+        failing_pipeline = lambda do
+          attempts += 1
+          raise redirect_error
+        end
+
+        expect { plugin.connect(make_host_info(custom_domain_host), {}, true, failing_pipeline) }
+          .to raise_error(redirect_error)
+        expect(attempts).to eq(1)
+      end
+
+      it 'retries on a writer cluster endpoint it falls back to before topology is known' do
+        plugin = build_plugin(**fast_retry)
+        allow(mock_host_service).to receive(:all_hosts).and_return([])
+        attempts = 0
+        flaky_pipeline = lambda do
+          attempts += 1
+          raise redirect_error if attempts == 1
+
+          mock_connection
+        end
+
+        expect(plugin.connect(make_host_info(writer_cluster_host), {}, true, flaky_pipeline)).to eq(mock_connection)
+        expect(attempts).to eq(2)
+      end
+    end
+  end
+
+  describe '#connect substituting a custom domain or IP address' do
+    let(:custom_domain_host) { 'db.example.internal' }
+    let(:pattern) { { cluster_instance_host_pattern: '?.xyz.us-east-1.rds.amazonaws.com' } }
+
+    it 'substitutes the writer instance and verifies the writer role' do
+      plugin = build_plugin(initial_connection_substitute_host: 'writer', **pattern)
+      expect(mock_plugin_manager).to receive(:connect)
+        .with(writer_host_info, anything, true, plugin_to_skip: plugin).and_return(mock_connection)
+
+      expect(plugin.connect(make_host_info(custom_domain_host), {}, true, pipeline_callable)).to eq(mock_connection)
+      expect(mock_db_dialect).to have_received(:host_role).with(mock_connection)
+    end
+
+    it 'substitutes an IP address host' do
+      plugin = build_plugin(initial_connection_substitute_host: 'writer', **pattern)
+      expect(mock_plugin_manager).to receive(:connect)
+        .with(writer_host_info, anything, true, plugin_to_skip: plugin).and_return(mock_connection)
+
+      plugin.connect(make_host_info('10.0.0.12'), {}, true, pipeline_callable)
+    end
+
+    it 'substitutes a reader selected by the host selector strategy and verifies the reader role' do
+      plugin = build_plugin(initial_connection_substitute_host: 'reader', **pattern)
+      allow(mock_db_dialect).to receive(:host_role).and_return(host_role::READER)
+      expect(mock_host_service).to receive(:select_host)
+        .with([writer_host_info, reader_host_info], host_role::READER, 'random').and_return(reader_host_info)
+      expect(mock_plugin_manager).to receive(:connect)
+        .with(reader_host_info, anything, true, plugin_to_skip: plugin).and_return(mock_connection)
+
+      expect(plugin.connect(make_host_info(custom_domain_host), {}, true, pipeline_callable)).to eq(mock_connection)
+    end
+
+    it 'substitutes an instance host built from a custom instance host pattern' do
+      custom_writer = host_info_class.new(host: 'instance-1.db.example.internal', role: host_role::WRITER)
+      allow(mock_host_service).to receive(:all_hosts).and_return([custom_writer])
+      plugin = build_plugin(initial_connection_substitute_host: 'writer', cluster_instance_host_pattern: '?.db.example.internal')
+      expect(mock_plugin_manager).to receive(:connect)
+        .with(custom_writer, anything, true, plugin_to_skip: plugin).and_return(mock_connection)
+
+      plugin.connect(make_host_info(custom_domain_host), {}, true, pipeline_callable)
+    end
+
+    it 'connects through the original host, verifying the role, when the topology only lists that host' do
+      allow(mock_host_service).to receive(:all_hosts).and_return([host_info_class.new(host: 'DB.Example.Internal')])
+      plugin = build_plugin(initial_connection_substitute_host: 'writer', **pattern)
+      expect(mock_plugin_manager).not_to receive(:connect)
+
+      expect(plugin.connect(make_host_info(custom_domain_host), {}, true, pipeline_callable)).to eq(mock_connection)
+      expect(mock_db_dialect).to have_received(:host_role).with(mock_connection)
+    end
+
+    it 'waits for the topology when initial_connection_wait_for_topology_sec is set and only the original host is known' do
+      allow(mock_host_service).to receive(:all_hosts).and_return([host_info_class.new(host: custom_domain_host)])
+      plugin = build_plugin(initial_connection_substitute_host: 'writer', initial_connection_wait_for_topology_sec: 2.0,
+                            **pattern)
+
+      plugin.connect(make_host_info(custom_domain_host), {}, true, pipeline_callable)
+      expect(mock_host_service).to have_received(:force_refresh_host_list?).with(timeout_sec: 2.0)
+    end
+
+    it 'substitutes without verification when initial_connection_verify_role is none' do
+      plugin = build_plugin(initial_connection_substitute_host: 'writer', initial_connection_verify_role: 'none', **pattern)
+      expect(mock_plugin_manager).to receive(:connect)
+        .with(writer_host_info, anything, true, plugin_to_skip: plugin).and_return(mock_connection)
+
+      plugin.connect(make_host_info(custom_domain_host), {}, true, pipeline_callable)
+      expect(mock_db_dialect).not_to have_received(:host_role)
+    end
+
+    it 'accepts global_cluster_instance_host_patterns as the instance host pattern' do
+      plugin = build_plugin(initial_connection_substitute_host: 'writer',
+                            global_cluster_instance_host_patterns: 'us-east-1:?.xyz.us-east-1.rds.amazonaws.com')
+      expect(mock_plugin_manager).to receive(:connect)
+        .with(writer_host_info, anything, true, plugin_to_skip: plugin).and_return(mock_connection)
+
+      plugin.connect(make_host_info(custom_domain_host), {}, true, pipeline_callable)
+    end
+
+    it 'raises without connecting when no instance host pattern is set' do
+      plugin = build_plugin(initial_connection_substitute_host: 'writer')
+      connected = false
+
+      expect { plugin.connect(make_host_info(custom_domain_host), {}, true, -> { connected = true }) }
+        .to raise_error(errors::AwsError,
+                        /initial_connection_substitute_host is set.*'db\.example\.internal'.*cluster_instance_host_pattern/)
+      expect(connected).to be(false)
+      expect(mock_plugin_manager).not_to have_received(:connect)
+    end
+
+    it 'does not require an instance host pattern when initial_connection_substitute_host is none' do
+      plugin = build_plugin(initial_connection_substitute_host: 'none')
+      expect(plugin.connect(make_host_info(custom_domain_host), {}, true, pipeline_callable)).to eq(mock_connection)
+      expect(mock_db_dialect).not_to have_received(:host_role)
+    end
+
+    it 'rejects any, which is only valid for custom cluster endpoints' do
+      plugin = build_plugin(initial_connection_substitute_host: 'any', **pattern)
+      expect { plugin.connect(make_host_info(custom_domain_host), {}, true, pipeline_callable) }
+        .to raise_error(errors::AwsError, /'any' is only valid for custom cluster endpoints/)
+    end
+
+    it 'does not substitute an RDS endpoint that is not a cluster endpoint, such as an RDS Proxy endpoint' do
+      plugin = build_plugin(initial_connection_substitute_host: 'writer')
+      expect(mock_plugin_manager).not_to receive(:connect)
+
+      expect(plugin.connect(make_host_info('myproxy.proxy-xyz.us-east-1.rds.amazonaws.com'), {}, true, pipeline_callable))
+        .to eq(mock_connection)
+      expect(mock_db_dialect).not_to have_received(:host_role)
+    end
+
+    it 'raises when global_cluster_instance_host_patterns is set but the cluster is not a Global Database' do
+      allow(mock_host_service).to receive(:host_list_provider)
+        .and_return(double('RdsHostListProvider', instance_host_pattern_missing?: true))
+      plugin = build_plugin(initial_connection_substitute_host: 'writer',
+                            global_cluster_instance_host_patterns: 'us-east-1:?.xyz.us-east-1.rds.amazonaws.com')
+
+      expect { plugin.connect(make_host_info(custom_domain_host), {}, true, pipeline_callable) }
+        .to raise_error(errors::AwsError, /cluster_instance_host_pattern is not set/)
+      expect(mock_plugin_manager).not_to have_received(:connect)
+    end
+
+    it 'treats a blank cluster_instance_host_pattern as not set' do
+      plugin = build_plugin(initial_connection_substitute_host: 'writer', cluster_instance_host_pattern: '  ')
+      expect { plugin.connect(make_host_info(custom_domain_host), {}, true, pipeline_callable) }
+        .to raise_error(errors::AwsError, /cluster_instance_host_pattern is not set/)
+    end
+
+    [%w[writer reader], %w[reader writer]].each do |substitute, verify|
+      it "rejects initial_connection_verify_role '#{verify}' with initial_connection_substitute_host '#{substitute}'" do
+        plugin = build_plugin(initial_connection_substitute_host: substitute, initial_connection_verify_role: verify,
+                              **pattern)
+        expect { plugin.connect(make_host_info(custom_domain_host), {}, true, pipeline_callable) }
+          .to raise_error(errors::AwsError, /initial_connection_verify_role: '#{verify}' contradicts/)
+        expect(mock_plugin_manager).not_to have_received(:connect)
+      end
+    end
+
+    it 'accepts an explicit initial_connection_verify_role that matches the substitution' do
+      plugin = build_plugin(initial_connection_substitute_host: 'writer', initial_connection_verify_role: 'writer',
+                            **pattern)
+      expect(mock_plugin_manager).to receive(:connect)
+        .with(writer_host_info, anything, true, plugin_to_skip: plugin).and_return(mock_connection)
+
+      plugin.connect(make_host_info(custom_domain_host), {}, true, pipeline_callable)
+    end
+
+    it 'does not substitute a cluster or proxy endpoint listed in the topology' do
+      cluster_writer = host_info_class.new(host: writer_cluster_host, role: host_role::WRITER)
+      allow(mock_host_service).to receive(:all_hosts).and_return([cluster_writer])
+      plugin = build_plugin(initial_connection_substitute_host: 'writer', **pattern)
+      expect(mock_plugin_manager).not_to receive(:connect)
+
+      expect(plugin.connect(make_host_info(custom_domain_host), {}, true, pipeline_callable)).to eq(mock_connection)
+    end
+
+    it 'retries with a fresh topology when the substituted writer reports another role' do
+      plugin = build_plugin(initial_connection_substitute_host: 'writer', initial_connection_retry_interval_sec: 0.01,
+                            **pattern)
+      allow(mock_db_dialect).to receive(:host_role).and_return(host_role::READER, host_role::WRITER)
+      expect(mock_plugin_manager).to receive(:connect)
+        .with(writer_host_info, anything, true, plugin_to_skip: plugin).twice.and_return(mock_connection)
+
+      expect(plugin.connect(make_host_info(custom_domain_host), {}, true, pipeline_callable)).to eq(mock_connection)
+      expect(mock_host_service).to have_received(:force_refresh_host_list?)
+    end
+
+    it 'selects a reader from every region in the topology' do
+      allow(mock_host_service).to receive(:hosts).and_return([writer_host_info, reader_host_info, reader_host_info_west])
+      allow(mock_db_dialect).to receive(:host_role).and_return(host_role::READER)
+      plugin = build_plugin(initial_connection_substitute_host: 'reader', **pattern)
+      expect(mock_host_service).to receive(:select_host)
+        .with([writer_host_info, reader_host_info, reader_host_info_west], host_role::READER, 'random')
+        .and_return(reader_host_info_west)
+
+      plugin.connect(make_host_info(custom_domain_host), {}, true, pipeline_callable)
+    end
+  end
+
+  describe '#connect substituting a cluster endpoint' do
+    it 'does not substitute a host that is not an RDS instance endpoint' do
+      custom_writer = host_info_class.new(host: 'instance-1.db.example.internal', role: host_role::WRITER)
+      allow(mock_host_service).to receive(:all_hosts).and_return([custom_writer])
+      plugin = build_plugin
+      expect(mock_plugin_manager).not_to receive(:connect)
+
+      expect(plugin.connect(make_host_info(writer_cluster_host), {}, true, pipeline_callable)).to eq(mock_connection)
     end
   end
 
