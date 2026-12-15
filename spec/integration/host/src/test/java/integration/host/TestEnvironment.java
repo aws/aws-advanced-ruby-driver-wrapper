@@ -824,6 +824,35 @@ public class TestEnvironment implements AutoCloseable {
         AuroraTestUtility secondaryUtil = new AuroraTestUtility(secondaryRegion, env.rdsEndpoint);
         String runnerIP = secondaryUtil.getPublicIPAddress();
         secondaryUtil.ec2AuthorizeIP(runnerIP);
+
+        // Also authorize the secondary cluster's actual VPC security groups, mirroring
+        // what we do for the primary cluster above. The secondary cluster can carry a
+        // different SG membership than the one looked up by name, so authorizing only
+        // the default SG by name may target the wrong group when multiple VPCs exist.
+        String secondaryClusterId = env.info.getSecondaryClusterIdentifier();
+        if (!StringUtils.isNullOrEmpty(secondaryClusterId)) {
+          AwsCredentialsProvider credProvider = DefaultCredentialsProvider.create();
+          RdsClient secondaryRds = RdsClient.builder()
+              .region(Region.of(secondaryRegion))
+              .credentialsProvider(credProvider)
+              .build();
+          try {
+            DescribeDbClustersResponse resp = secondaryRds.describeDBClusters(
+                DescribeDbClustersRequest.builder().dbClusterIdentifier(secondaryClusterId).build());
+            if (resp.hasDbClusters() && !resp.dbClusters().isEmpty()) {
+              DBCluster secondaryCluster = resp.dbClusters().get(0);
+              if (secondaryCluster.vpcSecurityGroups() != null) {
+                for (software.amazon.awssdk.services.rds.model.VpcSecurityGroupMembership sg
+                    : secondaryCluster.vpcSecurityGroups()) {
+                  secondaryUtil.ec2AuthorizeIPByGroupId(sg.vpcSecurityGroupId(), runnerIP);
+                }
+              }
+            }
+          } finally {
+            secondaryRds.close();
+          }
+        }
+
         LOGGER.finer("Authorized runner IP in secondary region " + secondaryRegion);
       } catch (Exception ex) {
         LOGGER.warning("Failed to authorize IP in secondary region: " + ex.getMessage());
