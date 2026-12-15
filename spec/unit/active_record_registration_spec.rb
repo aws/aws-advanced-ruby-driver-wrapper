@@ -41,10 +41,10 @@ RSpec.describe 'ActiveRecord adapter registration' do
     context "when the loaded ActiveRecord is #{unsupported}" do
       let(:version) { unsupported }
 
-      it 'raises a LoadError naming the installed version and the supported range' do
+      it 'raises a LoadError naming the installed version and the minimum version' do
         expect { register }.to raise_error(
           LoadError,
-          /supports ActiveRecord 7\.2 to 8\.1, but ActiveRecord #{Regexp.escape(unsupported)} is loaded/
+          /requires ActiveRecord 7\.2 or later, but ActiveRecord #{Regexp.escape(unsupported)} is loaded/
         )
       end
 

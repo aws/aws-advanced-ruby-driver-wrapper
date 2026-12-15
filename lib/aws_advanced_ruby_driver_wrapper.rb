@@ -116,15 +116,13 @@ module AwsAdvancedRubyDriverWrapper
   end
 
   MINIMUM_ACTIVE_RECORD_VERSION = Gem::Version.new('7.2')
-  # Keep in step with the gemfiles/activerecord_*.gemfile CI matrix and the documented versions.
-  SUPPORTED_ACTIVE_RECORD_VERSIONS = '7.2 to 8.1'
-  private_constant :MINIMUM_ACTIVE_RECORD_VERSION, :SUPPORTED_ACTIVE_RECORD_VERSIONS
+  private_constant :MINIMUM_ACTIVE_RECORD_VERSION
 
   # Registers the aws_* adapters with ActiveRecord. Called from the ActiveRecord load hook below.
   # ActiveRecord::ConnectionAdapters.register only exists from ActiveRecord 7.2, so an older
-  # ActiveRecord is rejected with a LoadError that names the installed version, rather than failing
-  # with a NoMethodError at boot. The gem declares no ActiveRecord dependency because it also works
-  # without ActiveRecord, so Bundler cannot enforce the minimum version.
+  # ActiveRecord is rejected with a LoadError that names the installed version. The gem declares
+  # no ActiveRecord dependency because it also works without ActiveRecord, so Bundler cannot
+  # enforce the minimum version.
   #
   # @api private
   def self.register_active_record_adapters
@@ -160,7 +158,7 @@ module AwsAdvancedRubyDriverWrapper
     return if version.release >= MINIMUM_ACTIVE_RECORD_VERSION
 
     raise LoadError,
-          "aws_advanced_ruby_driver_wrapper supports ActiveRecord #{SUPPORTED_ACTIVE_RECORD_VERSIONS}, " \
+          "aws_advanced_ruby_driver_wrapper requires ActiveRecord #{MINIMUM_ACTIVE_RECORD_VERSION} or later, " \
           "but ActiveRecord #{version} is loaded. Upgrade ActiveRecord (Rails) to " \
           "#{MINIMUM_ACTIVE_RECORD_VERSION} or later."
   end
