@@ -3,6 +3,11 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project adheres to [Semantic Versioning](https://semver.org/#semantic-versioning-200).
 
+## [Unreleased]
+
+### :magic_wand: Added
+- Developer Plugin, enabled with the `dev` plugin code, for testing how an application handles errors that are hard to produce on demand, such as network outages. `Plugins::Dev::ExceptionSimulatorManager` queues an exception to raise from the next connection attempt (`raise_exception_on_next_connect`) or from the next call on an open connection (`raise_exception_on_next_call`, optionally limited to one method such as `connection.query`), or takes callbacks (`connect_callback=`, `method_callback=`) that choose the exception from each attempt or call. A queued exception is raised once and the call is not made. The settings apply to every connection with the `dev` plugin in the process, including the ones the wrapper opens in the background, until `reset` clears them, for example in test teardown. Not intended for production use ([PR #285](https://github.com/aws/aws-advanced-ruby-driver-wrapper/pull/285)).
+
 ## [1.2.0] - 2026-12-15
 
 ### :magic_wand: Added

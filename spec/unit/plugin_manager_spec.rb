@@ -581,6 +581,25 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Services::PluginManager do
       expect(manager.plugin_in_use?(AwsAdvancedRubyDriverWrapper::Plugins::ConnectionLifetimePlugin)).to be true
     end
 
+    it 'loads the developer plugin for the dev code' do
+      container = service_container_with_wrapper_props(wrapper_plugins: 'dev')
+      manager = described_class.new(container)
+
+      expect(manager.plugin_in_use?(AwsAdvancedRubyDriverWrapper::Plugins::Dev::DeveloperPlugin)).to be true
+    end
+
+    it 'orders the developer plugin where it is listed relative to the plugin before it' do
+      dev_plugin = AwsAdvancedRubyDriverWrapper::Plugins::Dev::DeveloperPlugin
+      failover_plugin = AwsAdvancedRubyDriverWrapper::Plugins::FailoverPlugin
+
+      %w[dev,failover failover,dev].each do |codes|
+        manager = described_class.new(service_container_with_wrapper_props(wrapper_plugins: codes))
+        plugin_classes = manager.instance_variable_get(:@plugins).map(&:class)
+
+        expect(plugin_classes.first(2)).to eq(codes.split(',').map { |code| code == 'dev' ? dev_plugin : failover_plugin })
+      end
+    end
+
     it 'does not raise an error when all plugin codes are unique' do
       container = service_container_with_wrapper_props(wrapper_plugins: 'failover')
       expect { described_class.new(container) }.not_to raise_error

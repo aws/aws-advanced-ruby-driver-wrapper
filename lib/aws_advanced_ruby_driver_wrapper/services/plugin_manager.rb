@@ -22,6 +22,7 @@ require_relative '../utils/sql_encoding'
 require_relative '../utils/telemetry/telemetry_const'
 require_relative '../plugins/connection_lifetime_plugin'
 require_relative '../plugins/default_plugin'
+require_relative '../plugins/dev/developer_plugin'
 require_relative '../plugins/failover_plugin'
 require_relative '../plugins/gdb/gdb_failover_plugin'
 require_relative '../plugins/iam_auth_plugin'
@@ -46,6 +47,7 @@ module AwsAdvancedRubyDriverWrapper
         'bg' => Plugins::BlueGreen::BlueGreenPlugin,
         'connection_lifetime' => Plugins::ConnectionLifetimePlugin,
         'custom_endpoint' => Plugins::CustomEndpoint::CustomEndpointPlugin,
+        'dev' => Plugins::Dev::DeveloperPlugin,
         'failover' => Plugins::FailoverPlugin,
         'gdb_failover' => Plugins::Gdb::GdbFailoverPlugin,
         'iam' => Plugins::IamAuthPlugin,
@@ -70,7 +72,10 @@ module AwsAdvancedRubyDriverWrapper
         Plugins::SecretsManagerPlugin => 1900,
         Plugins::FederatedAuth::FederatedAuthPlugin => 2000,
         Plugins::FederatedAuth::OktaAuthPlugin => 2010,
-        Plugins::KmsEncryptionPlugin => 2050
+        Plugins::KmsEncryptionPlugin => 2050,
+        # Runs right after the plugin listed before it in the plugins property, so listing it after a
+        # plugin (such as failover,dev) lets that plugin see the exceptions it raises.
+        Plugins::Dev::DeveloperPlugin => WEIGHT_RELATIVE_TO_PRIOR_PLUGIN
       }
 
       # Plugins that authenticate by minting an RDS IAM token into the shared IAM token cache.
