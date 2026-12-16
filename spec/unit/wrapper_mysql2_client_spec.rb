@@ -50,6 +50,86 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::WrapperMysql2Client do
     client
   end
 
+  describe '.new' do
+    let(:parser) { AwsAdvancedRubyDriverWrapper::Utils::ConnectionConfigParser }
+
+    before do
+      allow(parser).to receive(:parse).and_raise('stop')
+    end
+
+    # Mysql2::Client.new takes its options as one hash, so the wrapper takes them the same way.
+    it 'takes its options as a hash, as Mysql2::Client.new does' do
+      expect { described_class.new({ host: 'db.example.com', wrapper_plugins: 'failover' }) }.to raise_error('stop')
+
+      expect(parser).to have_received(:parse).with(:mysql2, host: 'db.example.com', wrapper_plugins: 'failover')
+    end
+
+    it 'also takes them as keyword arguments' do
+      expect { described_class.new(host: 'db.example.com', port: 3306) }.to raise_error('stop')
+
+      expect(parser).to have_received(:parse).with(:mysql2, host: 'db.example.com', port: 3306)
+    end
+
+    it 'merges a hash with keyword arguments, the keywords winning' do
+      expect { described_class.new({ host: 'from-hash', port: 3306 }, host: 'from-keyword') }.to raise_error('stop')
+
+      expect(parser).to have_received(:parse).with(:mysql2, host: 'from-keyword', port: 3306)
+    end
+
+    # mysql2 symbolizes the keys of the hash it is given, so string keys name the same options.
+    it 'takes string keys in the hash as the options they name' do
+      expect { described_class.new({ 'host' => 'db.example.com', 'port' => 3306 }) }.to raise_error('stop')
+
+      expect(parser).to have_received(:parse).with(:mysql2, host: 'db.example.com', port: 3306)
+    end
+
+    it 'lets a keyword win over the same option given as a string key in the hash' do
+      expect { described_class.new({ 'host' => 'from-hash' }, host: 'from-keyword') }.to raise_error('stop')
+
+      expect(parser).to have_received(:parse).with(:mysql2, host: 'from-keyword')
+    end
+
+    it 'lets a keyword given with a string key win over the same option in the hash' do
+      expect { described_class.new({ host: 'from-hash' }, 'host' => 'from-keyword') }.to raise_error('stop')
+
+      expect(parser).to have_received(:parse).with(:mysql2, host: 'from-keyword')
+    end
+
+    it 'passes nothing on when it is given no options' do
+      expect { described_class.new }.to raise_error('stop')
+
+      expect(parser).to have_received(:parse).with(:mysql2)
+    end
+
+    it 'refuses options that are not a hash' do
+      expect { described_class.new('mysql2://db.example.com/mydb') }
+        .to raise_error(ArgumentError, /options must be a Hash, got String/)
+      expect(parser).not_to have_received(:parse)
+    end
+
+    it 'refuses nil options' do
+      expect { described_class.new(nil) }.to raise_error(ArgumentError, /options must be a Hash, got NilClass/)
+      expect(parser).not_to have_received(:parse)
+    end
+  end
+
+  # The options the client connects with are the ones the parser makes of the merged hash and keywords.
+  describe '.new with the real parser' do
+    it 'connects with the keyword over the hash, whichever kind of key either uses' do
+      config = nil
+      allow(AwsAdvancedRubyDriverWrapper::Services::ServiceUtility).to receive(:create_standard_container) do |c, **|
+        config = c
+        raise 'stop'
+      end
+
+      expect do
+        described_class.new({ 'host' => 'from-hash', port: 3306, 'username' => 'admin' }, 'host' => 'from-keyword')
+      end.to raise_error('stop')
+
+      expect(%i[host port username].map { |key| config.driver_props[key] }).to eq(%w[from-keyword 3306 admin])
+    end
+  end
+
   describe '#query' do
     it 'publishes the SQL it was called with' do
       allow(connection).to receive(:query).and_return(mysql_result)
