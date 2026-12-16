@@ -39,8 +39,8 @@ module AwsAdvancedRubyDriverWrapper
       def parse(driver_name, *args, **kwargs)
         if driver_name == :mysql2 && !args.empty? && !args.first.is_a?(Hash)
           raise ArgumentError,
-                "WrapperMysql2Client only accepts keyword arguments (e.g. host: 'x', port: 3306). " \
-                'URI strings and positional arguments are not supported.'
+                "WrapperMysql2Client only accepts an options hash or keyword arguments (e.g. host: 'x', port: 3306). " \
+                'URI strings and other positional arguments are not supported.'
         end
 
         if args.length == 1 && args.first.is_a?(String)
