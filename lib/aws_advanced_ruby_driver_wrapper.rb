@@ -54,7 +54,7 @@ module AwsAdvancedRubyDriverWrapper
     end
 
     module Dev
-      autoload :ExceptionSimulatorManager, 'aws_advanced_ruby_driver_wrapper/plugins/dev/exception_simulator_manager'
+      autoload :ExceptionSimulator, 'aws_advanced_ruby_driver_wrapper/plugins/dev/exception_simulator'
     end
   end
 

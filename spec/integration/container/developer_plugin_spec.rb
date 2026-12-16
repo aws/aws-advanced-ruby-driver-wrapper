@@ -30,12 +30,12 @@ require 'aws_advanced_ruby_driver_wrapper/active_record/aws_mysql2_adapter'
 require 'aws_advanced_ruby_driver_wrapper/active_record/aws_trilogy_adapter'
 require 'aws_advanced_ruby_driver_wrapper/active_record/aws_postgresql_adapter'
 
-# Checks that the exceptions queued in ExceptionSimulatorManager reach the application through a real
+# Checks that the exceptions queued in ExceptionSimulator reach the application through a real
 # connection, under the method names each driver's client gives the pipeline, and that the connection
 # works normally once the exception has been raised.
 RSpec.describe 'Developer plugin', :integration,
                disable_on_features: [Integration::TestEnvironmentFeatures::PERFORMANCE] do
-  let(:simulator) { AwsAdvancedRubyDriverWrapper::Plugins::Dev::ExceptionSimulatorManager }
+  let(:simulator) { AwsAdvancedRubyDriverWrapper::Plugins::Dev::ExceptionSimulator }
   let(:simulated_error_class) { Class.new(StandardError) }
   let(:dev_props) { base_wrapper_props.merge(AwsAdvancedRubyDriverWrapper::PropertyDefinition::PLUGINS.name => 'dev') }
 

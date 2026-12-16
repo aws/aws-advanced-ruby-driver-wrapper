@@ -43,19 +43,19 @@ module AwsAdvancedRubyDriverWrapper
       # exception and can fail over, and with +dev,failover+ it does not.
       #
       # @example Fail the next connection attempt
-      #   ExceptionSimulatorManager.raise_exception_on_next_connect(PG::ConnectionBad.new('simulated'))
+      #   ExceptionSimulator.raise_exception_on_next_connect(PG::ConnectionBad.new('simulated'))
       #
       # @example Lose the connection on the next mysql2 query
-      #   ExceptionSimulatorManager.raise_exception_on_next_call(
+      #   ExceptionSimulator.raise_exception_on_next_call(
       #     Mysql2::Error.new('Lost connection to MySQL server during query', nil, 2013),
       #     method_name: 'connection.query'
       #   )
       #
       # @example Fail only the statements that mention a table
-      #   ExceptionSimulatorManager.method_callback = lambda do |_method_name, *args, **|
+      #   ExceptionSimulator.method_callback = lambda do |_method_name, *args, **|
       #     PG::ConnectionBad.new('simulated') if args.first.to_s.include?('orders')
       #   end
-      module ExceptionSimulatorManager
+      module ExceptionSimulator
         # Matches every method that goes through the plugin pipeline.
         ALL_METHODS = '*'
 

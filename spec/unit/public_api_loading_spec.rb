@@ -48,7 +48,7 @@ RSpec.describe 'Public API loading' do
     Services::PluginManager
     Plugins::Encryption::EncryptionConfig
     Plugins::Encryption::KeyManagementUtility
-    Plugins::Dev::ExceptionSimulatorManager
+    Plugins::Dev::ExceptionSimulator
   ].freeze
 
   # Runs +script+ in a new Ruby process after requiring only the gem's main file.

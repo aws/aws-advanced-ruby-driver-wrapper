@@ -21,14 +21,14 @@ require 'aws_advanced_ruby_driver_wrapper/host/host_info'
 RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::Dev::DeveloperPlugin do
   subject(:plugin) { described_class.new(nil, {}) }
 
-  let(:manager) { AwsAdvancedRubyDriverWrapper::Plugins::Dev::ExceptionSimulatorManager }
+  let(:simulator) { AwsAdvancedRubyDriverWrapper::Plugins::Dev::ExceptionSimulator }
   let(:host_info) { AwsAdvancedRubyDriverWrapper::Host::HostInfo.new(host: 'db.cluster-xyz.us-east-1.rds.amazonaws.com', port: 5432) }
   let(:driver_props) { { user: 'user' } }
   let(:query) { 'connection.query' }
   let(:connection) { Object.new }
   let(:pipeline_callable) { -> { connection } }
 
-  after { manager.reset }
+  after { simulator.reset }
 
   def execute(method_name = query, *args, **kwargs)
     plugin.execute(method_name, pipeline_callable, *args, **kwargs)
@@ -53,7 +53,7 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::Dev::DeveloperPlugin do
 
     it 'raises the queued exception once, without running the call, then runs calls again' do
       error = RuntimeError.new('simulated')
-      manager.raise_exception_on_next_call(error)
+      simulator.raise_exception_on_next_call(error)
       called = false
       callable = lambda {
         called = true
@@ -67,7 +67,7 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::Dev::DeveloperPlugin do
 
     it 'raises an exception queued for every method with the wildcard' do
       error = RuntimeError.new('simulated')
-      manager.raise_exception_on_next_call(error, method_name: '*')
+      simulator.raise_exception_on_next_call(error, method_name: '*')
 
       expect { execute('connection.exec') }.to raise_error(error)
       expect(execute('connection.exec')).to be(connection)
@@ -75,7 +75,7 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::Dev::DeveloperPlugin do
 
     it 'raises an exception queued for a method name only from that method' do
       error = RuntimeError.new('simulated')
-      manager.raise_exception_on_next_call(error, method_name: 'connection.ping')
+      simulator.raise_exception_on_next_call(error, method_name: 'connection.ping')
 
       expect(execute(query)).to be(connection)
       expect { execute('connection.ping') }.to raise_error(error)
@@ -83,26 +83,26 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::Dev::DeveloperPlugin do
     end
 
     it 'raises an exception given as a class' do
-      manager.raise_exception_on_next_call(IOError)
+      simulator.raise_exception_on_next_call(IOError)
 
       expect { execute }.to raise_error(IOError)
     end
 
     it 'matches a method given as a RubyMethod constant' do
       error = RuntimeError.new('simulated')
-      manager.raise_exception_on_next_call(error, method_name: AwsAdvancedRubyDriverWrapper::RubyMethod::CONNECTION_QUERY)
+      simulator.raise_exception_on_next_call(error, method_name: AwsAdvancedRubyDriverWrapper::RubyMethod::CONNECTION_QUERY)
 
       expect { execute(query) }.to raise_error(error)
     end
 
     it 'raises an instance of the exception class the method callback returns' do
-      manager.method_callback = ->(*) { IOError }
+      simulator.method_callback = ->(*) { IOError }
 
       expect { execute }.to raise_error(IOError)
     end
 
     it 'raises a TypeError naming the callback when the method callback returns something else' do
-      manager.method_callback = ->(*) { true }
+      simulator.method_callback = ->(*) { true }
 
       expect { execute }.to raise_error(TypeError, /method_callback must return/)
     end
@@ -110,7 +110,7 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::Dev::DeveloperPlugin do
     it 'raises the exception the method callback returns, with the call name and arguments' do
       error = RuntimeError.new('simulated')
       received = []
-      manager.method_callback = lambda do |method_name, *args, **kwargs|
+      simulator.method_callback = lambda do |method_name, *args, **kwargs|
         received << [method_name, args, kwargs]
         error if method_name == query
       end
@@ -121,30 +121,30 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::Dev::DeveloperPlugin do
     end
 
     it 'runs the call when the method callback returns nil or false' do
-      manager.method_callback = ->(*) {}
+      simulator.method_callback = ->(*) {}
       expect(execute).to be(connection)
 
-      manager.method_callback = ->(*) { false }
+      simulator.method_callback = ->(*) { false }
       expect(execute).to be(connection)
     end
 
     it 'keeps the method callback after it raises' do
       error = RuntimeError.new('simulated')
-      manager.method_callback = ->(*) { error }
+      simulator.method_callback = ->(*) { error }
 
       2.times { expect { execute }.to raise_error(error) }
     end
 
     it 'does not consult the method callback while an exception is queued for another method' do
       callback = ->(*) { raise 'callback should not be called' }
-      manager.method_callback = callback
-      manager.raise_exception_on_next_call(RuntimeError.new('simulated'), method_name: 'connection.ping')
+      simulator.method_callback = callback
+      simulator.raise_exception_on_next_call(RuntimeError.new('simulated'), method_name: 'connection.ping')
 
       expect(execute(query)).to be(connection)
     end
 
     it 'does not raise an exception queued for connections' do
-      manager.raise_exception_on_next_connect(RuntimeError.new('simulated'))
+      simulator.raise_exception_on_next_connect(RuntimeError.new('simulated'))
 
       expect(execute).to be(connection)
     end
@@ -157,7 +157,7 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::Dev::DeveloperPlugin do
 
     it 'raises the queued exception once, without opening the connection, then connects again' do
       error = RuntimeError.new('simulated')
-      manager.raise_exception_on_next_connect(error)
+      simulator.raise_exception_on_next_connect(error)
       called = false
       callable = lambda {
         called = true
@@ -172,7 +172,7 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::Dev::DeveloperPlugin do
     it 'raises the exception the connect callback returns, with the host, properties and whether it is the initial connection' do
       error = RuntimeError.new('simulated')
       received = []
-      manager.connect_callback = lambda do |host, props, is_initial_connection|
+      simulator.connect_callback = lambda do |host, props, is_initial_connection|
         received << [host, props, is_initial_connection]
         error if is_initial_connection
       end
@@ -183,19 +183,19 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::Dev::DeveloperPlugin do
     end
 
     it 'raises a TypeError naming the callback when the connect callback returns something else' do
-      manager.connect_callback = ->(*) { 'boom' }
+      simulator.connect_callback = ->(*) { 'boom' }
 
       expect { connect }.to raise_error(TypeError, /connect_callback must return/)
     end
 
     it 'opens the connection when the connect callback returns nil' do
-      manager.connect_callback = ->(*) {}
+      simulator.connect_callback = ->(*) {}
 
       expect(connect).to be(connection)
     end
 
     it 'does not raise an exception queued for calls' do
-      manager.raise_exception_on_next_call(RuntimeError.new('simulated'))
+      simulator.raise_exception_on_next_call(RuntimeError.new('simulated'))
 
       expect(connect).to be(connection)
     end
@@ -204,7 +204,7 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::Dev::DeveloperPlugin do
   describe '#internal_connect' do
     it 'raises the queued connect exception once' do
       error = RuntimeError.new('simulated')
-      manager.raise_exception_on_next_connect(error)
+      simulator.raise_exception_on_next_connect(error)
 
       expect { internal_connect }.to raise_error(error)
       expect(internal_connect).to be(connection)
@@ -212,14 +212,14 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::Dev::DeveloperPlugin do
 
     it 'raises the exception the connect callback returns' do
       error = RuntimeError.new('simulated')
-      manager.connect_callback = ->(_host, _props, is_initial_connection) { error unless is_initial_connection }
+      simulator.connect_callback = ->(_host, _props, is_initial_connection) { error unless is_initial_connection }
 
       expect { internal_connect }.to raise_error(error)
     end
   end
 end
 
-RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::Dev::ExceptionSimulatorManager do
+RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::Dev::ExceptionSimulator do
   after { described_class.reset }
 
   it 'rejects a value that is not an exception' do
