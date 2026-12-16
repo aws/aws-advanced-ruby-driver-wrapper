@@ -55,6 +55,13 @@ module Integration
       end
 
       deployment = env.deployment
+      if deployment == DatabaseEngineDeployment::AURORA_GLOBAL
+        wait_for_global_members_up(env)
+        # Stops the topology monitors earlier examples left running, so they don't keep polling both regions
+        # in the background of this example.
+        reset_caches
+        return
+      end
       return unless [DatabaseEngineDeployment::AURORA, DatabaseEngineDeployment::RDS_MULTI_AZ_CLUSTER].include?(deployment)
 
       rds_utility = RdsTestUtility.new(env.aurora_region, endpoint: env.rds_endpoint)
@@ -78,6 +85,28 @@ module Integration
 
       reset_caches
     end
+
+    # Waits for a Global Database to settle before an example runs. A planned switchover reports done once
+    # the target is the global writer, while the demoted cluster's instances may still be restarting, so the
+    # next example can find a member cluster that refuses connections. The cluster status is not a reliable
+    # signal that its instances accept connections, so this also opens a connection to every instance in
+    # both regions. Both regions share one instance-check deadline so the worst-case wait does not double.
+    def self.wait_for_global_members_up(env)
+      rds_utility = RdsTestUtility.utility
+      rds_utility.wait_until_global_members_available
+
+      deadline = Time.now + RdsTestUtility::DEFAULT_INSTANCES_UP_TIMEOUT_SECS
+      rds_utility.make_sure_instances_up(env.database_info.instances.map(&:instance_id),
+                                         timeout_secs: RdsTestUtility::DEFAULT_INSTANCES_UP_TIMEOUT_SECS)
+      return unless env.secondary_database_info
+
+      rds_utility.make_sure_instances_up(
+        env.secondary_instances.map(&:instance_id),
+        timeout_secs: [deadline - Time.now, 1].max,
+        db_info: env.secondary_database_info
+      )
+    end
+    private_class_method :wait_for_global_members_up
 
     # Re-enables all connectivity on suite teardown.
     def self.teardown_session

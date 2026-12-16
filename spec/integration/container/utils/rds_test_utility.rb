@@ -252,8 +252,10 @@ module Integration
 
     # Waits for every known instance in instance_ids to accept a connection. timeout_secs bounds the call as a
     # whole rather than each instance, so the worst case does not grow with the number of instances in the cluster.
-    def make_sure_instances_up(instance_ids, timeout_secs: DEFAULT_INSTANCES_UP_TIMEOUT_SECS)
-      db_info = TestEnvironment.current.database_info
+    # db_info selects the cluster the instances belong to (and the credentials to connect with); it defaults to the
+    # primary cluster, and GDB callers pass the secondary cluster's database info to check that region.
+    def make_sure_instances_up(instance_ids, timeout_secs: DEFAULT_INSTANCES_UP_TIMEOUT_SECS,
+                               db_info: TestEnvironment.current.database_info)
       suffix = db_info.instance_endpoint_suffix
       port = db_info.instance_endpoint_port
       known_hosts = db_info.instances.to_set(&:host)
@@ -264,7 +266,7 @@ module Integration
 
         instance_info = TestInstanceInfo.new('instanceId' => id, 'host' => host, 'port' => port)
         loop do
-          open_connection(instance_info).tap(&:close)
+          open_connection(instance_info, db_info: db_info).tap(&:close)
           break
         rescue StandardError
           raise "Instance #{id} did not come up within #{timeout_secs} seconds" if Time.now >= deadline
@@ -920,16 +922,16 @@ module Integration
         .execute(conn, sql)
     end
 
-    def open_connection(instance_info, host: nil)
+    def open_connection(instance_info, host: nil, db_info: TestEnvironment.current.database_info)
       env = TestEnvironment.current
       driver = self.class.driver_for_engine(env.engine)
       params = Integration::DriverHelper.native_config(
         driver,
         host: host || instance_info.host,
         port: instance_info.port,
-        user: env.database_info.username,
-        password: env.database_info.password,
-        dbname: env.database_info.default_dbname
+        user: db_info.username,
+        password: db_info.password,
+        dbname: db_info.default_dbname
       )
       Integration::DriverHelper.native_connect(driver, **params, connect_timeout: 10)
     end
