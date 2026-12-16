@@ -92,7 +92,7 @@ module Integration
     # signal that its instances accept connections, so this also opens a connection to every instance in
     # both regions. Both regions share one instance-check deadline so the worst-case wait does not double.
     def self.wait_for_global_members_up(env)
-      rds_utility = RdsTestUtility.new(env.aurora_region, endpoint: env.rds_endpoint)
+      rds_utility = RdsTestUtility.utility
       rds_utility.wait_until_global_members_available
 
       deadline = Time.now + RdsTestUtility::DEFAULT_INSTANCES_UP_TIMEOUT_SECS
