@@ -1,0 +1,66 @@
+# frozen_string_literal: true
+
+#  Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+#
+#  Licensed under the Apache License, Version 2.0 (the "License").
+#  You may not use this file except in compliance with the License.
+#  You may obtain a copy of the License at
+#
+#  http://www.apache.org/licenses/LICENSE-2.0
+#
+#  Unless required by applicable law or agreed to in writing, software
+#  distributed under the License is distributed on an "AS IS" BASIS,
+#  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#  See the License for the specific language governing permissions and
+#  limitations under the License.
+
+module AwsAdvancedRubyDriverWrapper
+  module Host
+    # Parses and validates host weights configured as a comma-separated list of `<host>:<weight>` pairs,
+    # for example `instance-1:1,instance-2:4`.
+    module HostWeightPairs
+      MIN_WEIGHT = 1
+      PAIR_PATTERN = %r{\A(?<host>[^:/?#]*):(?<weight>\d*)\z}
+
+      module_function
+
+      # @param value [String, nil] the configured pairs. nil or an empty string configures no weights.
+      # @param name [String, Symbol] the property name, used in the error message.
+      # @return [Hash{String => Integer}] the weight of each named host.
+      # @raise [ArgumentError] if a pair is malformed or a weight is less than {MIN_WEIGHT}.
+      def parse(value, name = 'host weight pairs')
+        value.to_s.split(',').to_h do |pair|
+          match = PAIR_PATTERN.match(pair)
+          host = match && match[:host].strip
+          weight = match && match[:weight]
+          raise invalid_pairs_error(name, value) if host.nil? || host.empty? || weight.empty? || weight.to_i < MIN_WEIGHT
+
+          [host, weight.to_i]
+        end
+      end
+
+      # @param value [String, Integer, nil] the configured weight. nil or an empty string means {MIN_WEIGHT}.
+      # @param name [String, Symbol] the property name, used in the error message.
+      # @return [Integer]
+      # @raise [ArgumentError] if the weight is not an integer of at least {MIN_WEIGHT}.
+      def parse_weight(value, name = 'default weight')
+        return MIN_WEIGHT if value.nil? || value.to_s.strip.empty?
+
+        weight = Integer(value.to_s, 10, exception: false)
+        unless weight && weight >= MIN_WEIGHT
+          raise ArgumentError, "#{name} must be an integer greater than or equal to #{MIN_WEIGHT}, got: #{value.inspect}"
+        end
+
+        weight
+      end
+
+      def invalid_pairs_error(name, value)
+        ArgumentError.new(
+          "#{name} must be a comma-separated list of <host>:<weight> pairs, where each weight is an integer " \
+          "greater than or equal to #{MIN_WEIGHT}, got: #{value.inspect}"
+        )
+      end
+      private_class_method :invalid_pairs_error
+    end
+  end
+end
