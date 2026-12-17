@@ -52,6 +52,10 @@ module AwsAdvancedRubyDriverWrapper
       autoload :EncryptionConfig, 'aws_advanced_ruby_driver_wrapper/plugins/kms_encryption/encryption_config'
       autoload :KeyManagementUtility, 'aws_advanced_ruby_driver_wrapper/plugins/kms_encryption/key_management_utility'
     end
+
+    module Dev
+      autoload :ExceptionSimulator, 'aws_advanced_ruby_driver_wrapper/plugins/dev/exception_simulator'
+    end
   end
 
   class << self

@@ -581,6 +581,62 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Services::PluginManager do
       expect(manager.plugin_in_use?(AwsAdvancedRubyDriverWrapper::Plugins::ConnectionLifetimePlugin)).to be true
     end
 
+    it 'loads the developer plugin for the dev code' do
+      container = service_container_with_wrapper_props(wrapper_plugins: 'dev')
+      manager = described_class.new(container)
+
+      expect(manager.plugin_in_use?(AwsAdvancedRubyDriverWrapper::Plugins::Dev::DeveloperPlugin)).to be true
+    end
+
+    describe 'plugins with a weight relative to the prior plugin' do
+      let(:dev_plugin) { AwsAdvancedRubyDriverWrapper::Plugins::Dev::DeveloperPlugin }
+      let(:failover_plugin) { AwsAdvancedRubyDriverWrapper::Plugins::FailoverPlugin }
+      let(:lifetime_plugin) { AwsAdvancedRubyDriverWrapper::Plugins::ConnectionLifetimePlugin }
+      let(:relative_plugin) { Class.new(AwsAdvancedRubyDriverWrapper::Plugins::Dev::DeveloperPlugin) }
+
+      def plugin_classes_for(codes, **props)
+        container = service_container_with_wrapper_props(wrapper_plugins: codes, **props)
+        described_class.new(container).instance_variable_get(:@plugins).map(&:class)
+      end
+
+      after do
+        described_class.plugin_classes.delete('test_relative')
+        described_class.plugin_weights.delete(relative_plugin)
+      end
+
+      it 'places a plugin listed first before every plugin with a fixed weight' do
+        expect(plugin_classes_for('dev,failover').first(2)).to eq([dev_plugin, failover_plugin])
+      end
+
+      it 'places the plugin right after the plugin listed before it, even when a plugin listed after both sorts first' do
+        expect(plugin_classes_for('failover,dev,connection_lifetime', connection_lifetime_sec: 3600).first(3))
+          .to eq([lifetime_plugin, failover_plugin, dev_plugin])
+      end
+
+      it 'keeps consecutive relative plugins in their listed order' do
+        described_class.register_plugin('test_relative', relative_plugin)
+
+        expect(plugin_classes_for('failover,dev,test_relative').first(3)).to eq([failover_plugin, dev_plugin, relative_plugin])
+        expect(plugin_classes_for('failover,test_relative,dev').first(3)).to eq([failover_plugin, relative_plugin, dev_plugin])
+      end
+
+      # Checked on the weights themselves, since a sort does not have to keep plugins of equal weight in order.
+      it 'gives each consecutive relative plugin one more than the plugin before it' do
+        manager = described_class.new(service_container_with_wrapper_props(wrapper_plugins: 'failover'))
+        failover_weight = described_class.plugin_weights.fetch(failover_plugin)
+
+        expect(manager.send(:plugin_weights_for, [failover_plugin, dev_plugin, relative_plugin]))
+          .to eq(failover_plugin => failover_weight, dev_plugin => failover_weight + 1, relative_plugin => failover_weight + 2)
+      end
+
+      it 'registers a plugin with a relative weight by default' do
+        described_class.register_plugin('test_relative', relative_plugin)
+
+        expect(described_class.plugin_weights[relative_plugin]).to eq(described_class.const_get(:WEIGHT_RELATIVE_TO_PRIOR_PLUGIN))
+        expect(plugin_classes_for('failover,test_relative').first(2)).to eq([failover_plugin, relative_plugin])
+      end
+    end
+
     it 'does not raise an error when all plugin codes are unique' do
       container = service_container_with_wrapper_props(wrapper_plugins: 'failover')
       expect { described_class.new(container) }.not_to raise_error
