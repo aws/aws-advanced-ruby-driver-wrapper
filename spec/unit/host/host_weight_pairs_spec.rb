@@ -60,7 +60,7 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Host::HostWeightPairs do
       expect(described_class.parse_weight('')).to eq(described_class::MIN_WEIGHT)
     end
 
-    [0, -1, '0', '1.5', '1a', 'abc', 1.5].each do |value|
+    [0, -1, '0', '1.5', '1a', 'abc', 1.5, ' 2', '2 ', '   ', '+2', '1_000', '0x2'].each do |value|
       it "rejects #{value.inspect}" do
         expect { described_class.parse_weight(value, :round_robin_default_weight) }
           .to raise_error(ArgumentError, /round_robin_default_weight must be an integer greater than or equal to 1/)

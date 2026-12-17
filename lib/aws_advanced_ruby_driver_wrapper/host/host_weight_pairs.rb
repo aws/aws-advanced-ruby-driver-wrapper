@@ -21,6 +21,7 @@ module AwsAdvancedRubyDriverWrapper
     module HostWeightPairs
       MIN_WEIGHT = 1
       PAIR_PATTERN = %r{\A(?<host>[^:/?#]*):(?<weight>\d*)\z}
+      WEIGHT_PATTERN = /\A\d+\z/
 
       module_function
 
@@ -42,11 +43,12 @@ module AwsAdvancedRubyDriverWrapper
       # @param value [String, Integer, nil] the configured weight. nil or an empty string means {MIN_WEIGHT}.
       # @param name [String, Symbol] the property name, used in the error message.
       # @return [Integer]
-      # @raise [ArgumentError] if the weight is not an integer of at least {MIN_WEIGHT}.
+      # @raise [ArgumentError] if the weight is not an integer of at least {MIN_WEIGHT}. Like the weights in {parse},
+      #   it must be plain decimal digits: surrounding whitespace, signs, and underscores are rejected.
       def parse_weight(value, name = 'default weight')
-        return MIN_WEIGHT if value.nil? || value.to_s.strip.empty?
+        return MIN_WEIGHT if value.nil? || value.to_s.empty?
 
-        weight = Integer(value.to_s, 10, exception: false)
+        weight = value.to_s.match?(WEIGHT_PATTERN) ? value.to_s.to_i : nil
         unless weight && weight >= MIN_WEIGHT
           raise ArgumentError, "#{name} must be an integer greater than or equal to #{MIN_WEIGHT}, got: #{value.inspect}"
         end

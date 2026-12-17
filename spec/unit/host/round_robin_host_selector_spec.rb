@@ -191,6 +191,18 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Host::RoundRobinHostSelector do
       expect(select_hosts(hosts123, { round_robin_default_weight: '2' }, 4)).to eq(%w[host-1 host-1 host-2 host-2])
     end
 
+    it 'keeps the configured default weight when a later caller leaves it unset' do
+      expect(select_hosts(hosts123, { round_robin_default_weight: 2 }, 2)).to eq(%w[host-1 host-1])
+
+      expect(select_hosts(hosts123, default_props, 3)).to eq(%w[host-2 host-2 host-3])
+      expect(described_class.cluster_states.get(reader1.host).default_weight).to eq(2)
+    end
+
+    it 'uses a default weight of 1 when none has been configured' do
+      expect(select_hosts(hosts123, default_props, 3)).to eq(%w[host-1 host-2 host-3])
+      expect(described_class.cluster_states.get(reader1.host).default_weight).to eq(1)
+    end
+
     it 'keeps the position in the cycle when only the default weight changes' do
       expect(select_hosts(hosts123, default_props, 1)).to eq(%w[host-1])
 

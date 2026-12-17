@@ -122,9 +122,12 @@ module AwsAdvancedRubyDriverWrapper
         state.default_weight_value = default_weight
       end
 
+      # The property's default is ignored, so a caller that leaves a property unset keeps the value another caller
+      # configured, rather than resetting it to the default.
+      #
       # @return [String, nil] the configured value of +property+, or nil if it is unset or equal to +last_value+
       def changed_value(property, props, last_value)
-        value = property.get_string(props)
+        value = property.get(props, default: nil)&.to_s
         value unless value.nil? || value == last_value
       end
     end
