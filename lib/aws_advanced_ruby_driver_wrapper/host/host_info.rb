@@ -120,6 +120,7 @@ module AwsAdvancedRubyDriverWrapper
         @availability
       end
 
+      # Marks this host with the given availability, and tells the {#availability_strategy} about it.
       def availability=(availability)
         @availability = availability
         availability_strategy&.host_availability = availability
@@ -131,6 +132,14 @@ module AwsAdvancedRubyDriverWrapper
       #   {#availability_strategy} if it has one.
       def raw_availability
         @availability
+      end
+
+      # Restores an availability this host was already marked with, for example on a new copy of the host from a
+      # topology refresh, without telling the {#availability_strategy}. Telling it would count the same change twice.
+      #
+      # @param availability [Symbol] either {HostAvailability::AVAILABLE} or {HostAvailability::UNAVAILABLE}
+      def raw_availability=(availability)
+        @availability = availability
       end
     end
   end

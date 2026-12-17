@@ -17,6 +17,7 @@
 require 'concurrent/map'
 require_relative '../errors'
 require_relative '../host/random_host_selector'
+require_relative '../host/host_availability_strategy_factory'
 
 module AwsAdvancedRubyDriverWrapper
   module Services
@@ -35,6 +36,8 @@ module AwsAdvancedRubyDriverWrapper
         @service_container = service_container
         @all_hosts = []
         @availability_cache = Utils::Storage::ExpirationCache.new
+        @availability_strategies = Concurrent::Map.new
+        @recorded_availability = Concurrent::Map.new
         @host_list_provider = nil
       end
 
@@ -137,20 +140,19 @@ module AwsAdvancedRubyDriverWrapper
       # @param host_info [HostInfo] the host whose availability has been determined
       # @param availability [Symbol] the new availability status, e.g. :available or :unavailable
       def set_availability(host_info, availability)
-        host = @all_hosts.find { |h| h.id == host_info.id || h.host.casecmp?(host_info.host) }
+        host = @all_hosts.find { |h| (host_info.id && h.id == host_info.id) || h.host.casecmp?(host_info.host) }
         return if host.nil?
 
         host.availability = availability
-        @availability_cache.put(host_info.url, availability)
+        @recorded_availability[host.url] = availability if availability_strategy_configured?
+        # Keyed by the matched topology host, whose URL refreshed hosts are looked up by. The caller's URL can differ,
+        # for example when it has no port.
+        @availability_cache.put(host.url, availability)
       end
 
       # Refresh the host list from the host list provider.
       def refresh_host_list
-        updated_hosts = @host_list_provider&.refresh
-        return if updated_hosts.nil? || updated_hosts == @all_hosts
-
-        apply_cached_availability(updated_hosts)
-        @all_hosts = updated_hosts
+        update_host_list(@host_list_provider&.refresh)
       end
 
       # Force a refresh of the host list, bypassing any caching.
@@ -162,11 +164,7 @@ module AwsAdvancedRubyDriverWrapper
         updated_hosts = @host_list_provider&.force_refresh(verify_writer, timeout_sec)
         return false if updated_hosts.nil?
 
-        if updated_hosts != @all_hosts
-          apply_cached_availability(updated_hosts)
-          @all_hosts = updated_hosts
-        end
-
+        update_host_list(updated_hosts)
         true
       end
 
@@ -191,12 +189,69 @@ module AwsAdvancedRubyDriverWrapper
 
       private
 
+      def update_host_list(updated_hosts)
+        return if updated_hosts.nil?
+
+        if availability_strategy_configured?
+          @all_hosts = hosts_with_availability_strategies(updated_hosts)
+          return
+        end
+        return if updated_hosts == @all_hosts
+
+        apply_cached_availability(updated_hosts)
+        @all_hosts = updated_hosts
+      end
+
       def apply_cached_availability(hosts)
         hosts.each do |host|
           availability = @availability_cache.get(host.url)
           next if availability.nil?
 
           host.availability = availability
+        end
+      end
+
+      def availability_strategy_configured?
+        Host::HostAvailabilityStrategyFactory.configured?(@service_container.connection_service&.wrapper_props)
+      end
+
+      # Returns copies of the given hosts, each with this service's availability strategy for its URL.
+      #
+      # The hosts from a host list provider can be shared by every connection to the cluster, and are replaced on
+      # each topology update, so this service works on copies of its own: each URL keeps one strategy for the life
+      # of the service, and its backoff state survives refreshes. The copies are made on every refresh, so that
+      # availability the topology monitor sets on the provider's hosts is still seen.
+      def hosts_with_availability_strategies(hosts)
+        props = @service_container.connection_service&.wrapper_props
+        hosts.map do |host|
+          copy = host.deep_dup
+          copy.availability_strategy = @availability_strategies.compute_if_absent(copy.url) do
+            Host::HostAvailabilityStrategyFactory.create(props)
+          end
+          restore_availability(copy, @availability_cache.get(copy.url) || host.raw_availability)
+          copy
+        end
+      end
+
+      # Tells the host's strategy that the host became unavailable only the first time that is seen, so that a
+      # refresh neither counts the same failure again nor restarts its backoff period.
+      #
+      # A host seen as available again is not reported to the strategy, because on a refreshed host that is not
+      # evidence that the host works. The topology builds every host as available, so a host reads as available
+      # whenever nothing has marked it otherwise, for example once its cached unavailable mark has expired after
+      # 5 minutes, even if the host is still down. Reporting that would reset the strategy's count of failures in a
+      # row each time the mark expires, so the next backoff period would start over at the shortest one, and with the
+      # default settings max_retries would never be reached. The host is still usable right away, since the strategy
+      # reports a host with a raw availability of available as available whatever its count. Only a successful
+      # connection, through {#set_availability}, resets the count.
+      def restore_availability(host, availability)
+        newly_unavailable = availability == Host::HostAvailability::UNAVAILABLE &&
+                            @recorded_availability[host.url] != Host::HostAvailability::UNAVAILABLE
+        @recorded_availability[host.url] = availability
+        if newly_unavailable
+          host.availability = availability
+        else
+          host.raw_availability = availability
         end
       end
 

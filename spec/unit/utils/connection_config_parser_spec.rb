@@ -484,6 +484,31 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Utils::ConnectionConfigParser do
       end.to raise_error(ArgumentError, /failover_timeout_sec.*-5/)
     end
 
+    it 'raises ArgumentError for an unknown host availability strategy' do
+      expect do
+        parser.parse(:postgresql, host: 'h', default_host_availability_strategy: 'exponentialBackoff')
+      end.to raise_error(ArgumentError, /default_host_availability_strategy must be 'exponential_backoff' or not set.*exponentialBackoff/)
+    end
+
+    it 'raises ArgumentError for host availability strategy max retries below 1' do
+      expect do
+        parser.parse(:postgresql, host: 'h', host_availability_strategy_max_retries: 0)
+      end.to raise_error(ArgumentError, /host_availability_strategy_max_retries.*0/)
+    end
+
+    it 'raises ArgumentError for a non-positive host availability strategy initial backoff time' do
+      expect do
+        parser.parse(:postgresql, host: 'h', host_availability_strategy_initial_backoff_time_sec: '0')
+      end.to raise_error(ArgumentError, /host_availability_strategy_initial_backoff_time_sec.*"0"/)
+    end
+
+    it 'accepts valid host availability strategy settings' do
+      expect do
+        parser.parse(:postgresql, host: 'h', default_host_availability_strategy: 'Exponential_Backoff',
+                                  host_availability_strategy_max_retries: '3', host_availability_strategy_initial_backoff_time_sec: 1.5)
+      end.not_to raise_error
+    end
+
     it 'does not run the validator on get after a valid parse' do
       config = parser.parse(:postgresql, host: 'h', failover_timeout_sec: 60)
       expect { AwsAdvancedRubyDriverWrapper::PropertyDefinition::FAILOVER_TIMEOUT_SEC.get(config.wrapper_props) }.not_to raise_error

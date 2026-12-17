@@ -3,6 +3,11 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project adheres to [Semantic Versioning](https://semver.org/#semantic-versioning-200).
 
+## [Unreleased]
+
+### :magic_wand: Added
+- The `exponential_backoff` host availability strategy, which lets the wrapper retry a host it marked unavailable, for example after a failed connection during failover, once a backoff period ends, instead of skipping the host until it is marked available again. Set `default_host_availability_strategy: exponential_backoff` to use it. The backoff period is `host_availability_strategy_initial_backoff_time_sec` (default `30`) times 2 to the power of the number of times in a row the host has been marked unavailable, so it doubles each time a retry fails, up to 5 minutes, and resets once the host is marked available. After `host_availability_strategy_max_retries` (default `5`) failures in a row, the host is no longer retried after a backoff period, but only once the wrapper forgets that it was marked unavailable, on the first host list refresh at least 5 minutes after its last failure. Each connection tracks the backoff of each host separately. An invalid value raises an `ArgumentError` (or a `TypeError` for a value of the wrong type) when the connection is set up ([PR #288](https://github.com/aws/aws-advanced-ruby-driver-wrapper/pull/288)).
+
 ## [1.2.0] - 2026-12-15
 
 ### :magic_wand: Added
