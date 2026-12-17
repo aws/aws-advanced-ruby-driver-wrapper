@@ -33,7 +33,8 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Services::HostService do
 
   before { allow(dialect_service).to receive(:with_query_timeout) { |_conn, **_opts, &block| block.call } }
 
-  let(:connection_service) { instance_double('ConnectionService') }
+  let(:wrapper_props) { {} }
+  let(:connection_service) { instance_double('ConnectionService', wrapper_props: wrapper_props) }
 
   let(:service_container) do
     instance_double('ServiceContainer', storage_service: storage_service, dialect_service: dialect_service,
@@ -67,6 +68,48 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Services::HostService do
       it 'delegates to the registered selector' do
         result = service.select_host([reader], AwsAdvancedRubyDriverWrapper::Host::HostRole::READER, 'random')
         expect(result).to eq(reader)
+      end
+    end
+
+    context 'with the round_robin strategy' do
+      after { AwsAdvancedRubyDriverWrapper::Host::RoundRobinHostSelector.clear_cache }
+
+      let(:other_reader) do
+        AwsAdvancedRubyDriverWrapper::Host::HostInfo.new(
+          host: 'reader-host-2', port: 5432, role: AwsAdvancedRubyDriverWrapper::Host::HostRole::READER, id: 'reader-id-2'
+        )
+      end
+
+      def select_readers(count, props = nil)
+        Array.new(count) do
+          service.select_host([reader, other_reader], AwsAdvancedRubyDriverWrapper::Host::HostRole::READER, 'round_robin', props)
+        end
+      end
+
+      it 'applies the weights in the connection wrapper properties when no properties are given' do
+        wrapper_props[:round_robin_host_weight_pairs] = 'reader-id:2'
+
+        expect(select_readers(3)).to eq([reader, reader, other_reader])
+      end
+
+      it 'prefers the given properties over the connection wrapper properties' do
+        wrapper_props[:round_robin_host_weight_pairs] = 'reader-id:2'
+
+        expect(select_readers(2, { round_robin_host_weight_pairs: 'reader-id:1' })).to eq([reader, other_reader])
+      end
+    end
+
+    context 'without a connection service' do
+      let(:connection_service) { nil }
+
+      it 'hands the selector no properties' do
+        selector = instance_double('CustomSelector')
+        expect(selector).to receive(:select_host).with([reader], nil, nil).and_return(reader)
+        described_class.register_host_selector('custom', selector)
+
+        expect(service.select_host([reader], nil, 'custom')).to eq(reader)
+      ensure
+        described_class.reset_host_selectors
       end
     end
 
@@ -114,7 +157,7 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Services::HostService do
 
       expect { described_class.validate_strategy!('randon') }
         .to raise_error(AwsAdvancedRubyDriverWrapper::Errors::AwsError,
-                        /Registered strategies: least_lag, random\..*HostService\.register_host_selector/)
+                        /Registered strategies: least_lag, random, round_robin\..*HostService\.register_host_selector/)
     end
   end
 
@@ -156,6 +199,11 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Services::HostService do
       custom_selector = instance_double('CustomSelector')
 
       expect { described_class.register_host_selector('Random', custom_selector) }
+        .to raise_error(AwsAdvancedRubyDriverWrapper::Errors::AwsError, /Cannot override default host selection strategy/)
+    end
+
+    it 'raises an error when overriding the round_robin strategy' do
+      expect { described_class.register_host_selector('Round_Robin', instance_double('CustomSelector')) }
         .to raise_error(AwsAdvancedRubyDriverWrapper::Errors::AwsError, /Cannot override default host selection strategy/)
     end
 

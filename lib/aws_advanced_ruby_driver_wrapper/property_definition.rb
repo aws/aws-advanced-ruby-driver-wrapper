@@ -15,6 +15,7 @@
 #  limitations under the License.
 
 require_relative 'wrapper_property'
+require_relative 'host/host_weight_pairs'
 
 module AwsAdvancedRubyDriverWrapper
   module PropertyDefinition
@@ -99,6 +100,22 @@ module AwsAdvancedRubyDriverWrapper
       'as a top-level trace.',
       default_value: false,
       type: :boolean
+    )
+    # -- Host Selection --
+    ROUND_ROBIN_HOST_WEIGHT_PAIRS = WrapperProperty.new(
+      :round_robin_host_weight_pairs,
+      'Comma-separated list of <instance-id>:<weight> pairs for the round_robin host selection strategy. The weight is ' \
+      'the number of times in a row the host is selected in each cycle, and must be an integer of 1 or more.',
+      default_value: nil,
+      type: String,
+      validator: ->(val, name) { Host::HostWeightPairs.parse(val, name) }
+    )
+    ROUND_ROBIN_DEFAULT_WEIGHT = WrapperProperty.new(
+      :round_robin_default_weight,
+      'The round_robin weight of any host not named in round_robin_host_weight_pairs. Must be an integer of 1 or more.',
+      default_value: 1,
+      type: Integer,
+      validator: ->(val, name) { Host::HostWeightPairs.parse_weight(val, name) }
     )
     # -- Failover --
     FAILOVER_TIMEOUT_SEC = WrapperProperty.new(

@@ -484,6 +484,24 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Utils::ConnectionConfigParser do
       end.to raise_error(ArgumentError, /failover_timeout_sec.*-5/)
     end
 
+    it 'raises ArgumentError for malformed round robin host weight pairs' do
+      expect do
+        parser.parse(:postgresql, host: 'h', round_robin_host_weight_pairs: 'instance-1:0')
+      end.to raise_error(ArgumentError, /round_robin_host_weight_pairs.*instance-1:0/)
+    end
+
+    it 'raises ArgumentError for a round robin default weight below 1' do
+      expect do
+        parser.parse(:postgresql, host: 'h', round_robin_default_weight: '0')
+      end.to raise_error(ArgumentError, /round_robin_default_weight.*"0"/)
+    end
+
+    it 'accepts valid round robin weights' do
+      expect do
+        parser.parse(:postgresql, host: 'h', round_robin_host_weight_pairs: 'instance-1:2,instance-2:3', round_robin_default_weight: 2)
+      end.not_to raise_error
+    end
+
     it 'does not run the validator on get after a valid parse' do
       config = parser.parse(:postgresql, host: 'h', failover_timeout_sec: 60)
       expect { AwsAdvancedRubyDriverWrapper::PropertyDefinition::FAILOVER_TIMEOUT_SEC.get(config.wrapper_props) }.not_to raise_error
