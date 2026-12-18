@@ -56,15 +56,36 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Host::ExponentialBackoffHostAvailab
       expect(s.host_availability(unavailable)).to eq(available)
     end
 
-    it 'doubles the backoff period each time the host is marked unavailable' do
+    it 'doubles the backoff period each time a retry fails' do
       s = strategy(initial_backoff_time_sec: 3)
       s.host_availability = unavailable
+      # The retry after the first backoff period of 3 * 2**1 seconds fails.
+      clock_at(6.1)
       s.host_availability = unavailable
 
-      # 3 * 2**2 seconds after the last change.
-      clock_at(11.9)
+      # 3 * 2**2 seconds after the second failure.
+      clock_at(6.1 + 11.9)
       expect(s.host_availability(unavailable)).to eq(unavailable)
-      clock_at(12.1)
+      clock_at(6.1 + 12.1)
+      expect(s.host_availability(unavailable)).to eq(available)
+    end
+
+    it 'does not count a failure reported while the host is backing off, or extend the backoff period' do
+      s = strategy(initial_backoff_time_sec: 3)
+      s.host_availability = unavailable
+      clock_at(5)
+      s.host_availability = unavailable
+
+      # Still the first backoff period of 3 * 2**1 seconds from the first failure.
+      clock_at(6.1)
+      expect(s.host_availability(unavailable)).to eq(available)
+    end
+
+    it 'counts many failures reported at once as one' do
+      s = strategy(max_retries: 2, initial_backoff_time_sec: 3)
+      20.times { s.host_availability = unavailable }
+
+      clock_at(6.1)
       expect(s.host_availability(unavailable)).to eq(available)
     end
 
@@ -96,6 +117,53 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Host::ExponentialBackoffHostAvailab
 
       clock_at(3.1)
       expect(s.host_availability(unavailable)).to eq(available)
+    end
+  end
+
+  describe '#observe_availability' do
+    it 'counts the first refresh that shows the host as unavailable as a failure' do
+      s = strategy(initial_backoff_time_sec: 3)
+      clock_at(100)
+      s.observe_availability(unavailable)
+
+      clock_at(100 + 5.9)
+      expect(s.host_availability(unavailable)).to eq(unavailable)
+      clock_at(100 + 6.1)
+      expect(s.host_availability(unavailable)).to eq(available)
+    end
+
+    it 'does not count a refresh that shows the same unavailable mark again' do
+      s = strategy(initial_backoff_time_sec: 3)
+      s.host_availability = unavailable
+      # After the backoff period ends, without a retry.
+      clock_at(10)
+      s.observe_availability(unavailable)
+
+      expect(s.host_availability(unavailable)).to eq(available)
+    end
+
+    it 'does not reset the count of failures when a refresh shows the host as available' do
+      s = strategy(max_retries: 2, initial_backoff_time_sec: 3)
+      s.host_availability = unavailable
+      s.observe_availability(available)
+      clock_at(10)
+      s.host_availability = unavailable
+
+      # The second failure in a row reaches max_retries.
+      clock_at(1_000_000)
+      expect(s.host_availability(unavailable)).to eq(unavailable)
+    end
+
+    it 'counts a new unavailable mark after a refresh showed the host as available' do
+      s = strategy(initial_backoff_time_sec: 3)
+      s.host_availability = unavailable
+      clock_at(10)
+      s.observe_availability(available)
+      s.observe_availability(unavailable)
+
+      # A second failure, so 3 * 2**2 seconds from it.
+      clock_at(10 + 11.9)
+      expect(s.host_availability(unavailable)).to eq(unavailable)
     end
   end
 

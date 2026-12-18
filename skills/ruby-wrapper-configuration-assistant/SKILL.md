@@ -1246,7 +1246,7 @@ On any version, when reviewing a config check that every strategy name is `rando
 
 ### 7.1 Host availability strategy `[Unreleased]`
 
-When a connection to a host fails (during failover, connect failover, or `initial_connection`), the wrapper marks the host unavailable, and host selectors skip it. By default, before `[Unreleased]`, a connection could keep skipping the host for as long as the cluster's instances and roles didn't change, unless something marked it available again (a successful connection or the topology monitor). From `[Unreleased]`, the mark is dropped on the first host list refresh at least 5 minutes after the failure. Before `[Unreleased]`, other connections to the same cluster could also see the mark, depending on timing; from `[Unreleased]`, each connection keeps its own marks, so a failure on one connection doesn't make the others skip the host. With `exponential_backoff`, the host is retried after a shorter backoff period that grows with each failure, so a host that recovers is used again sooner.
+When a connection to a host fails (during failover, connect failover, or `initial_connection`), the wrapper marks the host unavailable, and host selectors skip it. By default, before `[Unreleased]`, a connection could keep skipping the host for as long as the cluster's instances and roles didn't change, unless something marked it available again (a successful connection or the topology monitor). From `[Unreleased]`, the mark is dropped on the first host list refresh at least 5 minutes after the failure. Before `[Unreleased]`, other connections to the same cluster could also see the mark, depending on timing; from `[Unreleased]`, every connection in the process sees it on its next host list refresh, so one failed connection spares the others a timeout. With `exponential_backoff`, the host is retried after a shorter backoff period that grows with each failure, so a host that recovers is used again sooner.
 
 | Name | Type | Default | Description |
 |---|---|---|---|
@@ -1263,7 +1263,7 @@ How `exponential_backoff` behaves:
 - The backoff period is `initial_backoff_time_sec * 2**n`, where `n` is the number of times in a row the host has been marked unavailable. So the **first** backoff is twice the initial time (60 seconds with the defaults), then 120, 240, and so on.
 - Each backoff after a failed connection lasts at most 5 minutes: the wrapper forgets that it marked a host unavailable on the first host list refresh at least 5 minutes after its last failure. After `max_retries` failures in a row the host is retried only then. A host the topology monitor reports as down stays unavailable for as long as the monitor reports it.
 - A successful connection to the host resets `n` to 0.
-- Each connection tracks the backoff of each host separately: one connection's failures don't lengthen another's backoff.
+- The backoff of each host is shared by every connection in the process with the same `host_availability_strategy_*` settings. A failure is counted at most once per backoff period, so many connections failing against the same host at once count as one failure, and a successful connection on any of them resets the backoff for all. Connections with different settings keep separate backoffs, but still see each other's marks.
 - The parameters have no effect unless `default_host_availability_strategy` is `exponential_backoff` (an invalid value is still rejected at setup).
 
 ---

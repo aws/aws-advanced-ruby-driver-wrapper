@@ -37,10 +37,19 @@ module AwsAdvancedRubyDriverWrapper
       def create(props)
         return HostAvailabilityStrategy.new unless strategy_name(props).casecmp?(ExponentialBackoffHostAvailabilityStrategy::NAME)
 
-        ExponentialBackoffHostAvailabilityStrategy.new(
+        ExponentialBackoffHostAvailabilityStrategy.new(**settings(props))
+      end
+
+      # @param props [Hash, nil] the connection's wrapper properties.
+      # @return [Hash] the settings a strategy created from the properties would have. Connections whose settings
+      #   are equal can share a strategy.
+      def settings(props)
+        return {} unless configured?(props)
+
+        {
           max_retries: PropertyDefinition::HOST_AVAILABILITY_STRATEGY_MAX_RETRIES.get_int(props),
           initial_backoff_time_sec: PropertyDefinition::HOST_AVAILABILITY_STRATEGY_INITIAL_BACKOFF_TIME_SEC.get_float(props)
-        )
+        }
       end
 
       def strategy_name(props)

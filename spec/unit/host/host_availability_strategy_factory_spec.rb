@@ -56,6 +56,19 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Host::HostAvailabilityStrategyFacto
     end
   end
 
+  describe '.settings' do
+    it 'is empty when no strategy is named' do
+      expect(described_class.settings({})).to eq({})
+    end
+
+    it 'gives the settings of the strategy the properties name' do
+      settings = described_class.settings(default_host_availability_strategy: 'exponential_backoff',
+                                          host_availability_strategy_max_retries: '3')
+
+      expect(settings).to eq(max_retries: 3, initial_backoff_time_sec: 30.0)
+    end
+  end
+
   describe '.configured?' do
     it 'is false when no strategy is named' do
       expect(described_class.configured?(nil)).to be(false)

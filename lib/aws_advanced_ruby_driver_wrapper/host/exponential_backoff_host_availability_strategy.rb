@@ -22,10 +22,14 @@ module AwsAdvancedRubyDriverWrapper
     # A host availability strategy that lets an unavailable host be retried after a backoff period.
     #
     # While a host is marked {HostAvailability::UNAVAILABLE}, it is reported as unavailable until its backoff
-    # period ends, then as available so that host selectors try it again. Each time the host is marked
-    # unavailable, the backoff period doubles: it lasts +initial_backoff_time_sec * 2**n+ seconds, where +n+ is
-    # the number of times in a row the host has been marked unavailable. Once +n+ reaches +max_retries+, the
-    # host is reported as unavailable until it is marked available again, which resets +n+ to 0.
+    # period ends, then as available so that host selectors try it again. Each time a retry fails, the backoff
+    # period doubles: it lasts +initial_backoff_time_sec * 2**n+ seconds, where +n+ is the number of failures in a
+    # row. Once +n+ reaches +max_retries+, the host is reported as unavailable until it is marked available again,
+    # which resets +n+ to 0.
+    #
+    # One instance can be shared by every connection to the host, so failures are counted at most once per backoff
+    # period: a failure reported while the host is backing off, for example by another connection that tried the
+    # host at the same time, is not counted again and does not extend the period.
     #
     # The wrapper forgets that a host was marked unavailable on the first host list refresh at least 5 minutes after
     # the last time it was, and from then on reports the host as available. So in practice, a backoff period lasts
@@ -40,9 +44,9 @@ module AwsAdvancedRubyDriverWrapper
 
       attr_reader :max_retries, :initial_backoff_time_sec
 
-      # @param max_retries [Integer] the number of times in a row the host can be marked unavailable before it is no
-      #   longer retried after a backoff period, so the host is retried at most +max_retries - 1+ times that way.
-      #   Must be at least 1; 1 disables those retries.
+      # @param max_retries [Integer] the number of failures in a row before the host is no longer retried after a
+      #   backoff period, so the host is retried at most +max_retries - 1+ times that way. Must be at least 1; 1
+      #   disables those retries.
       # @param initial_backoff_time_sec [Numeric] the base backoff period in seconds. Must be positive.
       # @raise [ArgumentError] if either value is out of range.
       def initialize(max_retries: DEFAULT_MAX_RETRIES, initial_backoff_time_sec: DEFAULT_INITIAL_BACKOFF_TIME_SEC)
@@ -58,6 +62,7 @@ module AwsAdvancedRubyDriverWrapper
         @initial_backoff_time_sec = initial_backoff_time_sec
         @unavailable_count = 0
         @last_changed = monotonic_now
+        @last_observed = HostAvailability::AVAILABLE
         @mutex = Mutex.new
       end
 
@@ -69,29 +74,60 @@ module AwsAdvancedRubyDriverWrapper
 
         @mutex.synchronize do
           return HostAvailability::UNAVAILABLE if @unavailable_count >= @max_retries
-
-          backoff_sec = (2**@unavailable_count) * @initial_backoff_time_sec
-          return HostAvailability::AVAILABLE if monotonic_now > @last_changed + backoff_sec
+          return HostAvailability::AVAILABLE unless within_backoff_period?
         end
 
         raw_host_availability
       end
 
-      # Records that the host was marked with the given availability, starting a new backoff period.
+      # Records that a connection found the host available or unavailable.
+      #
+      # Available resets the count of failures in a row. Unavailable counts a failure and starts a new backoff
+      # period, unless the host is already backing off or has reached +max_retries+.
       #
       # @param host_availability [Symbol] {HostAvailability::AVAILABLE} or {HostAvailability::UNAVAILABLE}.
       def host_availability=(host_availability)
+        @mutex.synchronize { record(host_availability) }
+      end
+
+      # Records the availability a host list refresh shows for the host.
+      #
+      # Only a change to unavailable is recorded, as a failure: a refresh that shows the same unavailable mark again
+      # is not a new failure. A change to available is not recorded either, because the topology builds every host
+      # as available, so a host reads as available whenever nothing has marked it otherwise, for example once its
+      # unavailable mark has expired, even if it is still down. Recording that would reset the count of failures in
+      # a row each time a mark expires. Only a connection that finds the host available, through
+      # {#host_availability=}, resets it.
+      #
+      # @param host_availability [Symbol] {HostAvailability::AVAILABLE} or {HostAvailability::UNAVAILABLE}.
+      def observe_availability(host_availability)
         @mutex.synchronize do
-          @last_changed = monotonic_now
-          if host_availability == HostAvailability::AVAILABLE
-            @unavailable_count = 0
+          if host_availability == HostAvailability::UNAVAILABLE && @last_observed != HostAvailability::UNAVAILABLE
+            record(host_availability)
           else
-            @unavailable_count += 1
+            @last_observed = host_availability
           end
         end
       end
 
       private
+
+      # Requires @mutex.
+      def record(host_availability)
+        @last_observed = host_availability
+        if host_availability == HostAvailability::AVAILABLE
+          @unavailable_count = 0
+          @last_changed = monotonic_now
+        elsif @unavailable_count < @max_retries && !(@unavailable_count.positive? && within_backoff_period?)
+          @unavailable_count += 1
+          @last_changed = monotonic_now
+        end
+      end
+
+      # Requires @mutex.
+      def within_backoff_period?
+        monotonic_now <= @last_changed + ((2**@unavailable_count) * @initial_backoff_time_sec)
+      end
 
       def monotonic_now
         Process.clock_gettime(Process::CLOCK_MONOTONIC)

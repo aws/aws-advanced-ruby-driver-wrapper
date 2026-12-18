@@ -33,6 +33,10 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Services::HostService do
 
   before { allow(dialect_service).to receive(:with_query_timeout) { |_conn, **_opts, &block| block.call } }
 
+  # Availability marks and strategies are shared by every HostService in the process.
+  before { described_class.clear_availability_caches }
+  after { described_class.clear_availability_caches }
+
   let(:wrapper_props) { {} }
   let(:connection_service) { instance_double('ConnectionService', wrapper_props: wrapper_props) }
 
@@ -355,20 +359,65 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Services::HostService do
       expect(own_host(service, writer.host).availability).to eq(:available)
     end
 
-    it 'tracks the backoff separately for each connection sharing the provider hosts' do
-      other_service = described_class.new(service_container)
+    context 'with another connection with the same settings' do
+      let(:other_service) do
+        described_class.new(service_container).tap do |svc|
+          svc.host_list_provider = host_list_provider
+          svc.refresh_host_list
+        end
+      end
+
+      it 'shares the backoff of each host' do
+        other_service.set_availability(writer, :unavailable)
+        service.refresh_host_list
+
+        expect(own_host(service, writer.host).availability_strategy).to be(own_host(other_service, writer.host).availability_strategy)
+        clock_at(19)
+        expect(own_host(service, writer.host).availability).to eq(:unavailable)
+        clock_at(21)
+        expect(own_host(service, writer.host).availability).to eq(:available)
+      end
+
+      it 'counts failures found by both connections at once as one' do
+        service.set_availability(writer, :unavailable)
+        other_service.set_availability(writer, :unavailable)
+        service.refresh_host_list
+        other_service.refresh_host_list
+
+        clock_at(21)
+        expect(own_host(service, writer.host).availability).to eq(:available)
+        expect(own_host(other_service, writer.host).availability).to eq(:available)
+      end
+
+      it 'resets the backoff for both connections when one of them connects to the host' do
+        service.set_availability(writer, :unavailable)
+        clock_at(21)
+        service.set_availability(writer, :unavailable)
+        other_service.set_availability(writer, :available)
+        service.refresh_host_list
+
+        expect(own_host(service, writer.host).availability).to eq(:available)
+      end
+    end
+
+    it 'keeps a separate backoff for a connection with different settings' do
+      other_props = wrapper_props.merge(host_availability_strategy_initial_backoff_time_sec: 100.0)
+      other_connection_service = instance_double('ConnectionService', wrapper_props: other_props)
+      other_container = instance_double('ServiceContainer', storage_service: storage_service, dialect_service: dialect_service,
+                                                            connection_service: other_connection_service)
+      other_service = described_class.new(other_container)
       other_service.host_list_provider = host_list_provider
-      other_service.refresh_host_list
 
       service.set_availability(writer, :unavailable)
-      service.set_availability(writer, :unavailable)
-      other_service.set_availability(writer, :unavailable)
-      service.refresh_host_list
       other_service.refresh_host_list
 
-      clock_at(21)
-      expect(own_host(other_service, writer.host).availability).to eq(:available)
-      expect(own_host(service, writer.host).availability).to eq(:unavailable)
+      other_writer = own_host(other_service, writer.host)
+      expect(other_writer.availability_strategy).not_to be(own_host(service, writer.host).availability_strategy)
+      # The other connection sees the mark and backs off with its own settings: 100 * 2**1 seconds.
+      clock_at(199)
+      expect(other_writer.availability).to eq(:unavailable)
+      clock_at(201)
+      expect(other_writer.availability).to eq(:available)
     end
 
     it 'leaves connections without the strategy unaffected' do
@@ -473,7 +522,7 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Services::HostService do
       expect(service.all_hosts.first.availability).to eq(:unavailable)
     end
 
-    it 'does not share marks with other connections' do
+    it 'shares marks with other connections on their next refresh, without writing to the provider hosts' do
       provider_hosts = [writer.deep_dup]
       allow(host_list_provider).to receive(:refresh).and_return(provider_hosts)
       other_service = described_class.new(service_container)
@@ -482,11 +531,10 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Services::HostService do
       other_service.refresh_host_list
 
       service.set_availability(writer, :unavailable)
-      service.refresh_host_list
-      other_service.refresh_host_list
-
-      expect(service.all_hosts.first.availability).to eq(:unavailable)
       expect(other_service.all_hosts.first.availability).to eq(:available)
+
+      other_service.refresh_host_list
+      expect(other_service.all_hosts.first.availability).to eq(:unavailable)
       expect(provider_hosts.first.raw_availability).to eq(:available)
     end
   end
