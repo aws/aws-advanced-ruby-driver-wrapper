@@ -1251,7 +1251,7 @@ When a connection to a host fails (during failover, connect failover, or `initia
 | Name | Type | Default | Description |
 |---|---|---|---|
 | `default_host_availability_strategy` | String | none | `exponential_backoff`, or not set for the default behavior. Case-insensitive. Any other value raises at setup. |
-| `host_availability_strategy_initial_backoff_time_sec` | Float | `30.0` | Base backoff period in seconds. Must be positive. |
+| `host_availability_strategy_initial_backoff_time_sec` | Float | `60.0` | First backoff period in seconds. Must be positive. |
 | `host_availability_strategy_max_retries` | Integer | `5` | Failures in a row after which the host is no longer retried after a backoff period. Must be at least 1; `1` disables those retries. |
 
 ```yaml
@@ -1260,7 +1260,7 @@ When a connection to a host fails (during failover, connect failover, or `initia
 ```
 
 How `exponential_backoff` behaves:
-- The backoff period is `initial_backoff_time_sec * 2**n`, where `n` is the number of failures in a row. Failures reported while the host is still backing off, for example by connections that tried it at the same time, count as one. So the **first** backoff is twice the initial time (60 seconds with the defaults), then 120, 240, and so on.
+- The backoff period is `initial_backoff_time_sec * 2**(n - 1)`, where `n` is the number of failures in a row. Failures reported while the host is still backing off, for example by connections that tried it at the same time, count as one. So the first backoff is `initial_backoff_time_sec` (60 seconds with the defaults), then 120, 240, and so on. This differs from the JDBC and Python wrappers, whose first backoff is twice their `initial_backoff_time_sec`: a value copied from them gives half their wait (§17.1).
 - Each backoff after a failed connection lasts at most 5 minutes: the wrapper forgets that it marked a host unavailable on the first host list refresh at least 5 minutes after its last failure. After `max_retries` failures in a row the host is retried only then. A host the topology monitor reports as down stays unavailable for as long as the monitor reports it.
 - A successful connection to the host resets `n` to 0.
 - The backoff of each host is shared by every connection in the process with the same `host_availability_strategy_*` settings. A failure reported while the host is still backing off isn't counted again, so many connections failing against the same host at once count as one failure, and a successful connection on any of them resets the backoff for all. Connections with different settings keep separate backoffs, but still see each other's marks.
@@ -1837,7 +1837,7 @@ Users coming from the AWS Advanced JDBC Wrapper often paste its names. Translate
 | `enableConnectFailover`                                                                         | `enable_connect_failover`                |                                                                                                                                                                         |
 | `defaultHostAvailabilityStrategy` | `default_host_availability_strategy` `[Unreleased]` | The value `exponentialBackoff` is `exponential_backoff` (§7.1). |
 | `hostAvailabilityStrategyMaxRetries` | `host_availability_strategy_max_retries` `[Unreleased]` | Same meaning (§7.1). |
-| `hostAvailabilityStrategyInitialBackoffTime` | `host_availability_strategy_initial_backoff_time_sec` `[Unreleased]` | Seconds in both (§7.1). |
+| `hostAvailabilityStrategyInitialBackoffTime` | `host_availability_strategy_initial_backoff_time_sec` `[Unreleased]` | Seconds in both, but Ruby's first backoff is this value, where JDBC's is twice it: **double** the value to keep the same waits. Defaults: JDBC `30`, Ruby `60` (§7.1). |
 | `failoverHomeRegion`                                                                            | `failover_home_region`                   |                                                                                                                                                                         |
 | `activeHomeFailoverMode`                                                                        | `in_home_failover_mode`                  |                                                                                                                                                                         |
 | `inactiveHomeFailoverMode`                                                                      | `out_of_home_failover_mode`              |                                                                                                                                                                         |

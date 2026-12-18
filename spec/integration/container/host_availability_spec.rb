@@ -124,13 +124,13 @@ RSpec.describe 'HostAvailability', :integration,
 
   it 'retries an instance once its exponential_backoff period ends, for every connection' do
     connections = []
-    # The first backoff period is twice the initial backoff time, 10 seconds. It must outlast the first connection's
+    # The first backoff period is the initial backoff time, 10 seconds. It must outlast the first connection's
     # attempts at every reader, one retry interval each, or the first connection would retry a reader whose
     # backoff had already ended instead of falling back to the endpoint.
     backoff_props = availability_props.merge(
       props::INITIAL_CONNECTION_RETRY_INTERVAL_SEC.name => 1.0,
       props::DEFAULT_HOST_AVAILABILITY_STRATEGY.name => 'exponential_backoff',
-      props::HOST_AVAILABILITY_STRATEGY_INITIAL_BACKOFF_TIME_SEC.name => 5.0
+      props::HOST_AVAILABILITY_STRATEGY_INITIAL_BACKOFF_TIME_SEC.name => 10.0
     )
     warm_proxied_topology(backoff_props)
     Integration::ProxyHelper.disable_instance_connectivity

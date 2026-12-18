@@ -129,8 +129,9 @@ module AwsAdvancedRubyDriverWrapper
     )
     HOST_AVAILABILITY_STRATEGY_INITIAL_BACKOFF_TIME_SEC = WrapperProperty.new(
       :host_availability_strategy_initial_backoff_time_sec,
-      'For the exponential_backoff host availability strategy, the base backoff period in seconds. The backoff ' \
-      'period lasts this long times 2 to the power of the number of failures in a row, up to 5 minutes.',
+      'For the exponential_backoff host availability strategy, the first backoff period in seconds. It doubles ' \
+      'with each further failure in a row: the period lasts this long times 2 to the power of one less than the ' \
+      'number of failures in a row, up to 5 minutes.',
       default_value: Host::ExponentialBackoffHostAvailabilityStrategy::DEFAULT_INITIAL_BACKOFF_TIME_SEC,
       type: Float,
       validator: POSITIVE_FLOAT

@@ -23,9 +23,9 @@ module AwsAdvancedRubyDriverWrapper
     #
     # While a host is marked {HostAvailability::UNAVAILABLE}, it is reported as unavailable until its backoff
     # period ends, then as available so that host selectors try it again. Each time a retry fails, the backoff
-    # period doubles: it lasts +initial_backoff_time_sec * 2**n+ seconds, where +n+ is the number of failures in a
-    # row. Once +n+ reaches +max_retries+, the host is reported as unavailable until it is marked available again,
-    # which resets +n+ to 0.
+    # period doubles: it lasts +initial_backoff_time_sec * 2**(n - 1)+ seconds, where +n+ is the number of failures
+    # in a row, so the first backoff period lasts +initial_backoff_time_sec+. Once +n+ reaches +max_retries+, the
+    # host is reported as unavailable until it is marked available again, which resets +n+ to 0.
     #
     # One instance can be shared by every connection to the host, so a failure reported while the host is backing
     # off and still marked unavailable, for example by another connection that tried the host at the same time, is
@@ -43,7 +43,7 @@ module AwsAdvancedRubyDriverWrapper
     class ExponentialBackoffHostAvailabilityStrategy < HostAvailabilityStrategy
       NAME = 'exponential_backoff'
       DEFAULT_MAX_RETRIES = 5
-      DEFAULT_INITIAL_BACKOFF_TIME_SEC = 30.0
+      DEFAULT_INITIAL_BACKOFF_TIME_SEC = 60.0
 
       attr_reader :max_retries, :initial_backoff_time_sec
 
@@ -133,9 +133,11 @@ module AwsAdvancedRubyDriverWrapper
         @unavailable_count.positive? && @last_observed == HostAvailability::UNAVAILABLE && within_backoff_period?
       end
 
+      # Before the first failure is counted, for example right after a reset, the period is the base one.
       # Requires @mutex.
       def within_backoff_period?
-        monotonic_now <= @last_changed + ((2**@unavailable_count) * @initial_backoff_time_sec)
+        doublings = [@unavailable_count - 1, 0].max
+        monotonic_now <= @last_changed + ((2**doublings) * @initial_backoff_time_sec)
       end
 
       def monotonic_now

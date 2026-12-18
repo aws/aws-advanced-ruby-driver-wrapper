@@ -57,13 +57,13 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Host::ExponentialBackoffHostAvailab
     end
 
     it 'doubles the backoff period each time a retry fails' do
-      s = strategy(initial_backoff_time_sec: 3)
+      s = strategy(initial_backoff_time_sec: 6)
       s.host_availability = unavailable
-      # The retry after the first backoff period of 3 * 2**1 seconds fails.
+      # The retry after the first backoff period of 6 seconds fails.
       clock_at(6.1)
       s.host_availability = unavailable
 
-      # 3 * 2**2 seconds after the second failure.
+      # Doubled to 12 seconds after the second failure.
       clock_at(6.1 + 11.9)
       expect(s.host_availability(unavailable)).to eq(unavailable)
       clock_at(6.1 + 12.1)
@@ -71,12 +71,12 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Host::ExponentialBackoffHostAvailab
     end
 
     it 'does not count a failure reported while the host is backing off, or extend the backoff period' do
-      s = strategy(initial_backoff_time_sec: 3)
+      s = strategy(initial_backoff_time_sec: 6)
       s.host_availability = unavailable
       clock_at(5)
       s.host_availability = unavailable
 
-      # Still the first backoff period of 3 * 2**1 seconds from the first failure.
+      # Still the first backoff period of 6 seconds from the first failure.
       clock_at(6.1)
       expect(s.host_availability(unavailable)).to eq(available)
     end
@@ -98,14 +98,14 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Host::ExponentialBackoffHostAvailab
     end
 
     it 'counts a failure reported while backing off after a refresh showed the host as available' do
-      s = strategy(initial_backoff_time_sec: 3)
+      s = strategy(initial_backoff_time_sec: 6)
       s.host_availability = unavailable
       # For example, the unavailable mark expired, so the host was retried.
       clock_at(2)
       s.observe_availability(available)
       s.host_availability = unavailable
 
-      # A second failure, so 3 * 2**2 seconds from it.
+      # A second failure, so the period doubles to 12 seconds from it.
       clock_at(2 + 11.9)
       expect(s.host_availability(unavailable)).to eq(unavailable)
       clock_at(2 + 12.1)
@@ -113,11 +113,11 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Host::ExponentialBackoffHostAvailab
     end
 
     it 'measures the backoff period from the last time the host was marked' do
-      s = strategy(initial_backoff_time_sec: 3)
+      s = strategy(initial_backoff_time_sec: 6)
       clock_at(100)
       s.host_availability = unavailable
 
-      # 3 * 2**1 seconds after the mark at 100.
+      # The first backoff period of 6 seconds, from the mark at 100.
       clock_at(100 + 5.9)
       expect(s.host_availability(unavailable)).to eq(unavailable)
       clock_at(100 + 6.1)
@@ -145,7 +145,7 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Host::ExponentialBackoffHostAvailab
 
   describe '#observe_availability' do
     it 'counts the first refresh that shows the host as unavailable as a failure' do
-      s = strategy(initial_backoff_time_sec: 3)
+      s = strategy(initial_backoff_time_sec: 6)
       clock_at(100)
       s.observe_availability(unavailable)
 
@@ -178,13 +178,13 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Host::ExponentialBackoffHostAvailab
     end
 
     it 'counts a new unavailable mark after a refresh showed the host as available' do
-      s = strategy(initial_backoff_time_sec: 3)
+      s = strategy(initial_backoff_time_sec: 6)
       s.host_availability = unavailable
       clock_at(10)
       s.observe_availability(available)
       s.observe_availability(unavailable)
 
-      # A second failure, so 3 * 2**2 seconds from it.
+      # A second failure, so the period doubles to 12 seconds from it.
       clock_at(10 + 11.9)
       expect(s.host_availability(unavailable)).to eq(unavailable)
     end
@@ -192,7 +192,7 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Host::ExponentialBackoffHostAvailab
 
   describe '#initialize' do
     it 'uses the defaults' do
-      expect(strategy).to have_attributes(max_retries: 5, initial_backoff_time_sec: 30.0)
+      expect(strategy).to have_attributes(max_retries: 5, initial_backoff_time_sec: 60.0)
     end
 
     [0, -1, 1.5, '5', nil].each do |value|

@@ -32,7 +32,7 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Host::HostAvailabilityStrategyFacto
       strategy = described_class.create(default_host_availability_strategy: 'exponential_backoff')
 
       expect(strategy).to be_instance_of(exponential_class)
-      expect(strategy).to have_attributes(max_retries: 5, initial_backoff_time_sec: 30.0)
+      expect(strategy).to have_attributes(max_retries: 5, initial_backoff_time_sec: 60.0)
     end
 
     it 'matches the strategy name in any casing and with surrounding whitespace' do
@@ -65,7 +65,7 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Host::HostAvailabilityStrategyFacto
       settings = described_class.settings(default_host_availability_strategy: 'exponential_backoff',
                                           host_availability_strategy_max_retries: '3')
 
-      expect(settings).to eq(max_retries: 3, initial_backoff_time_sec: 30.0)
+      expect(settings).to eq(max_retries: 3, initial_backoff_time_sec: 60.0)
     end
   end
 
