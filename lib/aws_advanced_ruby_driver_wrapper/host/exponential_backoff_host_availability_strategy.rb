@@ -32,9 +32,11 @@ module AwsAdvancedRubyDriverWrapper
     # not counted again and does not extend the period. A failure reported after a refresh showed the host as
     # available again, for example once its unavailable mark expired, is a new retry and is counted.
     #
-    # The wrapper forgets that a host was marked unavailable on the first host list refresh at least 5 minutes after
-    # the last time it was, and from then on reports the host as available. So in practice, a backoff period lasts
-    # at most 5 minutes, and a host that has reached +max_retries+ is retried on that refresh.
+    # A host's unavailable mark expires on the first host list refresh at least 5 minutes after it was last set. The
+    # host then reads as available, so host selectors retry it, but the strategy keeps its count of failures in a
+    # row: if the retry fails, it is counted as the next failure and the host backs off for longer. If the retry
+    # succeeds, the connection marks the host available, which resets the count. So in practice, a backoff period
+    # lasts at most 5 minutes, and a host that has reached +max_retries+ is retried on that refresh.
     #
     # The strategy does not check hosts itself: whoever connects to the host marks it available or unavailable.
     # One instance tracks one host. It is safe to use from multiple threads.
