@@ -37,7 +37,7 @@ module AwsAdvancedRubyDriverWrapper
         @all_hosts = []
         @availability_cache = Utils::Storage::ExpirationCache.new
         @availability_strategies = Concurrent::Map.new
-        @recorded_availability = Concurrent::Map.new
+        @last_seen_raw_availability = Concurrent::Map.new
         @host_list_provider = nil
       end
 
@@ -144,7 +144,7 @@ module AwsAdvancedRubyDriverWrapper
         return if host.nil?
 
         host.availability = availability
-        @recorded_availability[host.url] = availability if availability_strategy_configured?
+        @last_seen_raw_availability[host.url] = availability if availability_strategy_configured?
         # Keyed by the matched topology host, whose URL refreshed hosts are looked up by. The caller's URL can differ,
         # for example when it has no port.
         @availability_cache.put(host.url, availability)
@@ -196,8 +196,10 @@ module AwsAdvancedRubyDriverWrapper
           @all_hosts = hosts_with_availability_strategies(updated_hosts)
           return
         end
-        return if updated_hosts == @all_hosts
 
+        # Always take the provider's current hosts, even when they equal the current ones: HostInfo#== compares only
+        # host, port and role, and the topology monitor replaces the hosts with new, available ones on each update.
+        # Keeping the old hosts would keep an unavailable mark on them after it expired from the cache.
         apply_cached_availability(updated_hosts)
         @all_hosts = updated_hosts
       end
@@ -246,8 +248,8 @@ module AwsAdvancedRubyDriverWrapper
       # connection, through {#set_availability}, resets the count.
       def restore_availability(host, availability)
         newly_unavailable = availability == Host::HostAvailability::UNAVAILABLE &&
-                            @recorded_availability[host.url] != Host::HostAvailability::UNAVAILABLE
-        @recorded_availability[host.url] = availability
+                            @last_seen_raw_availability[host.url] != Host::HostAvailability::UNAVAILABLE
+        @last_seen_raw_availability[host.url] = availability
         if newly_unavailable
           host.availability = availability
         else

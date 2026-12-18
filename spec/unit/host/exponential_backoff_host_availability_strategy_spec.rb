@@ -21,7 +21,14 @@ require 'aws_advanced_ruby_driver_wrapper/host/host_info'
 RSpec.describe AwsAdvancedRubyDriverWrapper::Host::ExponentialBackoffHostAvailabilityStrategy do
   let(:available) { AwsAdvancedRubyDriverWrapper::Host::HostAvailability::AVAILABLE }
   let(:unavailable) { AwsAdvancedRubyDriverWrapper::Host::HostAvailability::UNAVAILABLE }
-  let(:now) { [1000.0] }
+  # The monotonic clock value the examples start at.
+  let(:clock_start) { 1000.0 }
+  let(:now) { [clock_start] }
+
+  # Moves the stubbed monotonic clock to the given number of seconds after the clock start.
+  def clock_at(seconds)
+    now[0] = clock_start + seconds
+  end
 
   before do
     allow(Process).to receive(:clock_gettime).and_call_original
@@ -39,13 +46,13 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Host::ExponentialBackoffHostAvailab
 
     it 'reports an unavailable host as unavailable before the backoff period ends' do
       s = strategy(initial_backoff_time_sec: 3)
-      now[0] = 1002.5
+      clock_at(2.5)
       expect(s.host_availability(unavailable)).to eq(unavailable)
     end
 
     it 'reports an unavailable host as available after the backoff period ends' do
       s = strategy(initial_backoff_time_sec: 3)
-      now[0] = 1003.001
+      clock_at(3.001)
       expect(s.host_availability(unavailable)).to eq(available)
     end
 
@@ -55,20 +62,21 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Host::ExponentialBackoffHostAvailab
       s.host_availability = unavailable
 
       # 3 * 2**2 seconds after the last change.
-      now[0] = 1011.9
+      clock_at(11.9)
       expect(s.host_availability(unavailable)).to eq(unavailable)
-      now[0] = 1012.1
+      clock_at(12.1)
       expect(s.host_availability(unavailable)).to eq(available)
     end
 
     it 'measures the backoff period from the last time the host was marked' do
       s = strategy(initial_backoff_time_sec: 3)
-      now[0] = 1100.0
+      clock_at(100)
       s.host_availability = unavailable
 
-      now[0] = 1105.9
+      # 3 * 2**1 seconds after the mark at 100.
+      clock_at(100 + 5.9)
       expect(s.host_availability(unavailable)).to eq(unavailable)
-      now[0] = 1106.1
+      clock_at(100 + 6.1)
       expect(s.host_availability(unavailable)).to eq(available)
     end
 
@@ -77,7 +85,7 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Host::ExponentialBackoffHostAvailab
       s.host_availability = unavailable
       s.host_availability = unavailable
 
-      now[0] = 1_000_000.0
+      clock_at(1_000_000)
       expect(s.host_availability(unavailable)).to eq(unavailable)
     end
 
@@ -86,7 +94,7 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Host::ExponentialBackoffHostAvailab
       s.host_availability = unavailable
       s.host_availability = available
 
-      now[0] = 1003.1
+      clock_at(3.1)
       expect(s.host_availability(unavailable)).to eq(available)
     end
   end
@@ -114,7 +122,7 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Host::ExponentialBackoffHostAvailab
       host = AwsAdvancedRubyDriverWrapper::Host::HostInfo.new(host: 'h', availability_strategy: strategy(initial_backoff_time_sec: 3))
       host.availability = unavailable
 
-      now[0] = 1006.1
+      clock_at(6.1)
       expect(host.availability).to eq(available)
       expect(host.raw_availability).to eq(unavailable)
     end
@@ -124,10 +132,10 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Host::ExponentialBackoffHostAvailab
       host = AwsAdvancedRubyDriverWrapper::Host::HostInfo.new(host: 'h', availability_strategy: s)
       host.availability = unavailable
 
-      now[0] = 1005.0
+      clock_at(5)
       host.raw_availability = unavailable
 
-      now[0] = 1006.1
+      clock_at(6.1)
       expect(host.availability).to eq(available)
     end
   end

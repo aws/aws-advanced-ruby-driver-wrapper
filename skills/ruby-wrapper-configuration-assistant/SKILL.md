@@ -1242,6 +1242,28 @@ From 1.1.0, connection setup rejects it (when `failover`, `gdb_failover`, or `in
 
 On any version, when reviewing a config check that every strategy name is `random` or a selector the app registers at boot, before any connection is opened.
 
+### 7.1 Host availability strategy `[Unreleased]`
+
+When a connection to a host fails (during failover, connect failover, or `initial_connection`), the wrapper marks the host unavailable, and host selectors skip it. By default the host stays skipped until it is marked available again, for example by a successful connection or by the topology monitor. With `exponential_backoff`, the host is retried after a backoff period, so a host that recovers is used again sooner.
+
+| Name | Type | Default | Description |
+|---|---|---|---|
+| `default_host_availability_strategy` | String | none | `exponential_backoff`, or not set for the default behavior. Case-insensitive. Any other value raises at setup. |
+| `host_availability_strategy_initial_backoff_time_sec` | Float | `30.0` | Base backoff period in seconds. Must be positive. |
+| `host_availability_strategy_max_retries` | Integer | `5` | Failures in a row after which the host is no longer retried after a backoff period. Must be at least 1; `1` disables those retries. |
+
+```yaml
+  default_host_availability_strategy: exponential_backoff
+  host_availability_strategy_initial_backoff_time_sec: 10
+```
+
+How `exponential_backoff` behaves:
+- The backoff period is `initial_backoff_time_sec * 2**n`, where `n` is the number of times in a row the host has been marked unavailable. So the **first** backoff is twice the initial time (60 seconds with the defaults), then 120, 240, and so on.
+- Each backoff lasts at most 5 minutes: the wrapper forgets that a host was marked unavailable on the first host list refresh at least 5 minutes after its last failure. After `max_retries` failures in a row the host is retried only then.
+- A successful connection to the host resets `n` to 0.
+- Each connection tracks the backoff of each host separately: one connection's failures don't lengthen another's backoff.
+- The parameters have no effect unless `default_host_availability_strategy` is `exponential_backoff` (an invalid value is still rejected at setup).
+
 ---
 
 ## 8. Dialects
@@ -1620,6 +1642,7 @@ All under `AwsAdvancedRubyDriverWrapper::Errors`, subclasses of `AwsError`:
 | IAM token generated for the wrong host/region                                                                                                                                                                | Connecting through IP, own domain, or global endpoint                                                                                                        | `iam_host` (+ `iam_region`); `initial_connection` on the global endpoint                                                                                                |
 | New connections fail hours after deploy while existing ones keep working. `iam`: the database rejects the token (`PAM authentication failed` / MySQL `Access denied`; under Active Record usually `ActiveRecord::DatabaseConnectionError` with the username/password message). `secrets_manager`: the secret fetch raises an AWS SDK error such as `ExpiredTokenException` | Temporary AWS credentials in environment variables expired. Tokens are still signed with them locally, so the database rejects them; a cached secret keeps working until it's dropped (20 minutes after the last successful fetch), then the fetch fails | Use a refreshing source (instance profile, task role, assume role in config) (§6.4) |
 | 1.1.0+ `Unsupported host selection strategy: '<name>'. Registered strategies: ...` | A misspelled strategy name, or a custom selector not registered before the connection was opened | Use `random`, fix the spelling, or register the selector at boot (§7) |
+| `[Unreleased]` `default_host_availability_strategy must be 'exponential_backoff' or not set, got: <value>` / `host_availability_strategy_max_retries must be a positive integer, got: <value>` / `host_availability_strategy_initial_backoff_time_sec must be a positive number, got: <value>` (`ArgumentError`) | A JDBC spelling such as `exponentialBackoff`, or a value of 0 or below | Use `exponential_backoff` and positive values (§7.1) |
 | 1.1.0+ `SamlAuthError` from `federated_auth` / `okta` | Missing parameter, IdP sign-in rejected or unreachable, Okta MFA required, or STS refused the role | See §5.9; check `idp_endpoint` (host only), credentials, `iam_role_arn` / `iam_idp_arn` |
 | 1.1.0+ `<value> is not a valid telemetry_traces_backend` (or `telemetry_metrics_backend`) | `enable_telemetry: true` without both backends set | Set both to `otlp` or `none` (§6.5) |
 | 1.1.0+ `The kms_encryption plugin does not support the trilogy driver` | `kms_encryption` with `aws_trilogy` / `WrapperTrilogyClient` | Use `mysql2` for connections that need encryption |
@@ -1810,6 +1833,9 @@ Users coming from the AWS Advanced JDBC Wrapper often paste its names. Translate
 | `clusterTopologyRefreshRateMs`                                                                  | `cluster_topology_refresh_rate_sec`      | Divide by 1000.                                                                                                                                                         |
 | `failoverReaderHostSelectorStrategy`                                                            | `failover_reader_host_selector_strategy` | Only `random` is built in (§7).                                                                                                                                         |
 | `enableConnectFailover`                                                                         | `enable_connect_failover`                |                                                                                                                                                                         |
+| `defaultHostAvailabilityStrategy` | `default_host_availability_strategy` `[Unreleased]` | The value `exponentialBackoff` is `exponential_backoff` (§7.1). |
+| `hostAvailabilityStrategyMaxRetries` | `host_availability_strategy_max_retries` `[Unreleased]` | Same meaning (§7.1). |
+| `hostAvailabilityStrategyInitialBackoffTime` | `host_availability_strategy_initial_backoff_time_sec` `[Unreleased]` | Seconds in both (§7.1). |
 | `failoverHomeRegion`                                                                            | `failover_home_region`                   |                                                                                                                                                                         |
 | `activeHomeFailoverMode`                                                                        | `in_home_failover_mode`                  |                                                                                                                                                                         |
 | `inactiveHomeFailoverMode`                                                                      | `out_of_home_failover_mode`              |                                                                                                                                                                         |
