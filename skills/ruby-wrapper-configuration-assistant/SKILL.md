@@ -1260,10 +1260,10 @@ When a connection to a host fails (during failover, connect failover, or `initia
 ```
 
 How `exponential_backoff` behaves:
-- The backoff period is `initial_backoff_time_sec * 2**n`, where `n` is the number of times in a row the host has been marked unavailable. So the **first** backoff is twice the initial time (60 seconds with the defaults), then 120, 240, and so on.
+- The backoff period is `initial_backoff_time_sec * 2**n`, where `n` is the number of failures in a row. Failures reported while the host is still backing off, for example by connections that tried it at the same time, count as one. So the **first** backoff is twice the initial time (60 seconds with the defaults), then 120, 240, and so on.
 - Each backoff after a failed connection lasts at most 5 minutes: the wrapper forgets that it marked a host unavailable on the first host list refresh at least 5 minutes after its last failure. After `max_retries` failures in a row the host is retried only then. A host the topology monitor reports as down stays unavailable for as long as the monitor reports it.
 - A successful connection to the host resets `n` to 0.
-- The backoff of each host is shared by every connection in the process with the same `host_availability_strategy_*` settings. A failure is counted at most once per backoff period, so many connections failing against the same host at once count as one failure, and a successful connection on any of them resets the backoff for all. Connections with different settings keep separate backoffs, but still see each other's marks.
+- The backoff of each host is shared by every connection in the process with the same `host_availability_strategy_*` settings. A failure reported while the host is still backing off isn't counted again, so many connections failing against the same host at once count as one failure, and a successful connection on any of them resets the backoff for all. Connections with different settings keep separate backoffs, but still see each other's marks.
 - The parameters have no effect unless `default_host_availability_strategy` is `exponential_backoff` (an invalid value is still rejected at setup).
 
 ---

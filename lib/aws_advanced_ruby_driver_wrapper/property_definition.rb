@@ -105,8 +105,8 @@ module AwsAdvancedRubyDriverWrapper
     DEFAULT_HOST_AVAILABILITY_STRATEGY = WrapperProperty.new(
       :default_host_availability_strategy,
       "How the wrapper treats a host after it is marked unavailable. Set to 'exponential_backoff' to let an " \
-      'unavailable host be retried after a backoff period that doubles each time the host is marked unavailable ' \
-      'again, up to 5 minutes. When not set, the host is skipped until it is marked available again, or until the ' \
+      'unavailable host be retried after a backoff period that doubles each time a retry fails, up to 5 ' \
+      'minutes. When not set, the host is skipped until it is marked available again, or until the ' \
       'first host list refresh at least 5 minutes after it was last marked unavailable.',
       default_value: nil,
       type: String,
@@ -120,9 +120,9 @@ module AwsAdvancedRubyDriverWrapper
     )
     HOST_AVAILABILITY_STRATEGY_MAX_RETRIES = WrapperProperty.new(
       :host_availability_strategy_max_retries,
-      'For the exponential_backoff host availability strategy, the number of times in a row a host can be marked ' \
-      'unavailable before it is no longer retried after a backoff period. It is then retried on the first host list ' \
-      'refresh at least 5 minutes after its last failure.',
+      'For the exponential_backoff host availability strategy, the number of failures in a row before a host is ' \
+      'no longer retried after a backoff period. Failures reported while the host is backing off count as one. It ' \
+      'is then retried on the first host list refresh at least 5 minutes after its last failure.',
       default_value: Host::ExponentialBackoffHostAvailabilityStrategy::DEFAULT_MAX_RETRIES,
       type: Integer,
       validator: POSITIVE_INTEGER
@@ -130,8 +130,7 @@ module AwsAdvancedRubyDriverWrapper
     HOST_AVAILABILITY_STRATEGY_INITIAL_BACKOFF_TIME_SEC = WrapperProperty.new(
       :host_availability_strategy_initial_backoff_time_sec,
       'For the exponential_backoff host availability strategy, the base backoff period in seconds. The backoff ' \
-      'period lasts this long times 2 to the power of the number of times in a row the host has been marked ' \
-      'unavailable, up to 5 minutes.',
+      'period lasts this long times 2 to the power of the number of failures in a row, up to 5 minutes.',
       default_value: Host::ExponentialBackoffHostAvailabilityStrategy::DEFAULT_INITIAL_BACKOFF_TIME_SEC,
       type: Float,
       validator: POSITIVE_FLOAT

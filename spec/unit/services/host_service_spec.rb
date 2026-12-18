@@ -338,12 +338,37 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Services::HostService do
 
     it 'restarts at the base backoff period once the host is marked available' do
       service.set_availability(writer, :unavailable)
+      clock_at(21)
       service.set_availability(writer, :unavailable)
+      clock_at(22)
       service.set_availability(writer, :available)
       service.set_availability(writer, :unavailable)
 
-      clock_at(21)
+      # Without the reset, this would be the third failure, with a backoff period of 10 * 2**3 seconds.
+      clock_at(22 + 19)
+      expect(own_host(service, writer.host).availability).to eq(:unavailable)
+      clock_at(22 + 21)
       expect(own_host(service, writer.host).availability).to eq(:available)
+    end
+
+    context 'with a backoff period longer than the 5 minutes a mark lasts' do
+      let(:wrapper_props) { super().merge(host_availability_strategy_initial_backoff_time_sec: 200.0) }
+
+      it 'counts the failed retry that follows the expiry of the mark' do
+        service.set_availability(writer, :unavailable)
+
+        # The mark expires before the backoff period of 200 * 2**1 seconds ends, so the host is retried, and fails.
+        clock_at(301)
+        service.refresh_host_list
+        expect(own_host(service, writer.host).availability).to eq(:available)
+        service.set_availability(writer, :unavailable)
+
+        # Counted as the second failure, so the backoff period is 200 * 2**2 seconds from the retry, and the host
+        # is not retried when the first period ends.
+        clock_at(401)
+        service.refresh_host_list
+        expect(own_host(service, writer.host).availability).to eq(:unavailable)
+      end
     end
 
     it 'starts the backoff when a refresh first shows a host marked unavailable by the topology monitor' do
@@ -393,9 +418,18 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Services::HostService do
         service.set_availability(writer, :unavailable)
         clock_at(21)
         service.set_availability(writer, :unavailable)
+        clock_at(22)
         other_service.set_availability(writer, :available)
         service.refresh_host_list
+        expect(own_host(service, writer.host).availability).to eq(:available)
 
+        # The next failure starts again at the base backoff period of 10 * 2**1 seconds, rather than the third
+        # failure's 10 * 2**3 seconds.
+        other_service.set_availability(writer, :unavailable)
+        service.refresh_host_list
+        clock_at(22 + 19)
+        expect(own_host(service, writer.host).availability).to eq(:unavailable)
+        clock_at(22 + 21)
         expect(own_host(service, writer.host).availability).to eq(:available)
       end
     end
@@ -464,6 +498,18 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Services::HostService do
 
       service.refresh_host_list
       expect(own_host(service, writer.host).raw_availability).to eq(:unavailable)
+    end
+  end
+
+  describe 'AwsAdvancedRubyDriverWrapper.clear_caches' do
+    it 'forgets the host availability marks and strategies of the process' do
+      described_class.availability_cache.put(writer.url, :unavailable)
+      described_class.availability_strategies[[writer.url, {}]] = AwsAdvancedRubyDriverWrapper::Host::HostAvailabilityStrategy.new
+
+      AwsAdvancedRubyDriverWrapper.clear_caches
+
+      expect(described_class.availability_cache.get(writer.url)).to be_nil
+      expect(described_class.availability_strategies).to be_empty
     end
   end
 

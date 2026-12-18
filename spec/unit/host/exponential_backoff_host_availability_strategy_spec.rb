@@ -89,6 +89,29 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Host::ExponentialBackoffHostAvailab
       expect(s.host_availability(unavailable)).to eq(available)
     end
 
+    it 'counts many failures reported at once from different threads as one' do
+      s = strategy(max_retries: 2, initial_backoff_time_sec: 3)
+      Array.new(20) { Thread.new { s.host_availability = unavailable } }.each(&:join)
+
+      clock_at(6.1)
+      expect(s.host_availability(unavailable)).to eq(available)
+    end
+
+    it 'counts a failure reported while backing off after a refresh showed the host as available' do
+      s = strategy(initial_backoff_time_sec: 3)
+      s.host_availability = unavailable
+      # For example, the unavailable mark expired, so the host was retried.
+      clock_at(2)
+      s.observe_availability(available)
+      s.host_availability = unavailable
+
+      # A second failure, so 3 * 2**2 seconds from it.
+      clock_at(2 + 11.9)
+      expect(s.host_availability(unavailable)).to eq(unavailable)
+      clock_at(2 + 12.1)
+      expect(s.host_availability(unavailable)).to eq(available)
+    end
+
     it 'measures the backoff period from the last time the host was marked' do
       s = strategy(initial_backoff_time_sec: 3)
       clock_at(100)

@@ -27,9 +27,10 @@ module AwsAdvancedRubyDriverWrapper
     # row. Once +n+ reaches +max_retries+, the host is reported as unavailable until it is marked available again,
     # which resets +n+ to 0.
     #
-    # One instance can be shared by every connection to the host, so failures are counted at most once per backoff
-    # period: a failure reported while the host is backing off, for example by another connection that tried the
-    # host at the same time, is not counted again and does not extend the period.
+    # One instance can be shared by every connection to the host, so a failure reported while the host is backing
+    # off and still marked unavailable, for example by another connection that tried the host at the same time, is
+    # not counted again and does not extend the period. A failure reported after a refresh showed the host as
+    # available again, for example once its unavailable mark expired, is a new retry and is counted.
     #
     # The wrapper forgets that a host was marked unavailable on the first host list refresh at least 5 minutes after
     # the last time it was, and from then on reports the host as available. So in practice, a backoff period lasts
@@ -83,7 +84,7 @@ module AwsAdvancedRubyDriverWrapper
       # Records that a connection found the host available or unavailable.
       #
       # Available resets the count of failures in a row. Unavailable counts a failure and starts a new backoff
-      # period, unless the host is already backing off or has reached +max_retries+.
+      # period, unless the host has reached +max_retries+, or is backing off and was last seen as unavailable.
       #
       # @param host_availability [Symbol] {HostAvailability::AVAILABLE} or {HostAvailability::UNAVAILABLE}.
       def host_availability=(host_availability)
@@ -114,14 +115,20 @@ module AwsAdvancedRubyDriverWrapper
 
       # Requires @mutex.
       def record(host_availability)
-        @last_observed = host_availability
         if host_availability == HostAvailability::AVAILABLE
           @unavailable_count = 0
           @last_changed = monotonic_now
-        elsif @unavailable_count < @max_retries && !(@unavailable_count.positive? && within_backoff_period?)
+        elsif @unavailable_count < @max_retries && !duplicate_failure?
           @unavailable_count += 1
           @last_changed = monotonic_now
         end
+        @last_observed = host_availability
+      end
+
+      # Whether a failure repeats one already counted: the host is backing off, and nothing has shown it as available
+      # since. Requires @mutex.
+      def duplicate_failure?
+        @unavailable_count.positive? && @last_observed == HostAvailability::UNAVAILABLE && within_backoff_period?
       end
 
       # Requires @mutex.

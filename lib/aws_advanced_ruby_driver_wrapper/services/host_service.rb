@@ -153,10 +153,11 @@ module AwsAdvancedRubyDriverWrapper
         host = @all_hosts.find { |h| (host_info.id && h.id == host_info.id) || h.host.casecmp?(host_info.host) }
         return if host.nil?
 
-        host.availability = availability
         # Keyed by the matched topology host, whose URL refreshed hosts are looked up by. The caller's URL can differ,
-        # for example when it has no port.
+        # for example when it has no port. The mark is shared before the strategy records it, so that a refresh by
+        # another connection in between doesn't see an older available mark and count this failure a second time.
         self.class.availability_cache.put(host.url, availability)
+        host.availability = availability
       end
 
       # Refresh the host list from the host list provider.
@@ -228,7 +229,10 @@ module AwsAdvancedRubyDriverWrapper
           end
           availability = self.class.availability_cache.get(copy.url) || host.raw_availability
           # A mark found on a refresh is not a new finding about the host, so it is restored without being counted
-          # as one. The strategy decides whether it shows a change it should record.
+          # as one. The strategy decides whether it shows a change it should record. Reading the mark and observing it
+          # are separate steps, so a mark another connection changes in between can be observed late, for example
+          # an unavailable mark replaced by a success can still be counted as a failure. The window is small, so this
+          # is accepted rather than locking across every connection's refresh.
           copy.availability_strategy&.observe_availability(availability)
           copy.raw_availability = availability
           copy
