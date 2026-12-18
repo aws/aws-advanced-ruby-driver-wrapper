@@ -109,6 +109,7 @@ RSpec.describe 'HostAvailability', :integration,
     connections << first
     expect(connected_host(first)).to eq(proxy_info.cluster_read_only_endpoint)
     expect(first_elapsed).to be >= retry_interval_sec
+    expect(instance_availabilities(first).values).to include(:unavailable)
 
     # The second connection sees the first one's marks, so it falls back without trying any instance.
     second, second_elapsed = timed_connect(availability_props)
