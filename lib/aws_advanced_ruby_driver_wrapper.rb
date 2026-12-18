@@ -77,6 +77,7 @@ module AwsAdvancedRubyDriverWrapper
     Services::DialectService.known_endpoint_dialects.clear
     Services::HostService.clear_id_cache
     Host::RoundRobinHostSelector.clear_cache
+    Host::FastestResponseSelector.clear_cache
     Plugins::FailoverPlugin::MISSING_PATTERN_WARNED_HOSTS.clear if defined?(Plugins::FailoverPlugin)
   end
 
@@ -84,11 +85,13 @@ module AwsAdvancedRubyDriverWrapper
   # thread is gone and the inherited monitors look alive but never refresh. The monitors and Blue/Green
   # providers are forgotten without closing their connections, which the parent still uses, Secrets
   # Manager fetches that were in flight are forgotten, and the shared services restart their threads.
-  # Cached data such as topology stays valid and is kept.
+  # Cached data such as topology stays valid and is kept. Response time measurements are not kept, since the
+  # monitors that took them are gone.
   def self.after_fork
     Plugins::BlueGreen::BlueGreenPlugin.release_providers_after_fork
     Plugins::SecretsManagerPlugin.release_pending_refreshes_after_fork if defined?(Plugins::SecretsManagerPlugin)
     Plugins::Encryption::KmsEncryptionUtility.release_after_fork if defined?(Plugins::Encryption::KmsEncryptionUtility)
+    Host::FastestResponseSelector.release_after_fork if defined?(Host::FastestResponseSelector)
     return unless defined?(Services::CoreServices)
 
     Services::CoreServices.monitor_service.restart_after_fork

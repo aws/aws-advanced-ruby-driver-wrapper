@@ -16,15 +16,22 @@
 
 require 'concurrent/map'
 require_relative '../errors'
+require_relative '../host/fastest_response_selector'
 require_relative '../host/random_host_selector'
 require_relative '../host/round_robin_host_selector'
+require_relative '../logging'
+require_relative '../property_definition'
+require_relative '../utils/events/host_list_changed_event'
 
 module AwsAdvancedRubyDriverWrapper
   module Services
     class HostService
+      include Logging
+
       DEFAULT_HOST_SELECTORS = {
         Host::RandomHostSelector::STRATEGY_NAME => Host::RandomHostSelector.new,
-        Host::RoundRobinHostSelector::STRATEGY_NAME => Host::RoundRobinHostSelector.new
+        Host::RoundRobinHostSelector::STRATEGY_NAME => Host::RoundRobinHostSelector.new,
+        Host::FastestResponseSelector::STRATEGY_NAME => Host::FastestResponseSelector.new
       }.freeze
 
       attr_accessor :host_list_provider
@@ -74,8 +81,13 @@ module AwsAdvancedRubyDriverWrapper
         # "no eligible host", which would otherwise hide a misspelled strategy.
         #
         # @param name [String] strategy name
-        def validate_strategy!(name)
-          raise unsupported_strategy_error(name) if host_selector(name).nil?
+        # @param props [Hash, Concurrent::Map, nil] the connection's wrapper properties. A selector that responds to
+        #   +validate_props!+ (fastest_response, which needs its plugin) is checked against them.
+        def validate_strategy!(name, props = nil)
+          selector = host_selector(name)
+          raise unsupported_strategy_error(name) if selector.nil?
+
+          selector.validate_props!(props) if !props.nil? && selector.respond_to?(:validate_props!)
         end
 
         def normalize_strategy(name)
@@ -153,8 +165,7 @@ module AwsAdvancedRubyDriverWrapper
         updated_hosts = @host_list_provider&.refresh
         return if updated_hosts.nil? || updated_hosts == @all_hosts
 
-        apply_cached_availability(updated_hosts)
-        @all_hosts = updated_hosts
+        replace_hosts(updated_hosts)
       end
 
       # Force a refresh of the host list, bypassing any caching.
@@ -166,10 +177,7 @@ module AwsAdvancedRubyDriverWrapper
         updated_hosts = @host_list_provider&.force_refresh(verify_writer, timeout_sec)
         return false if updated_hosts.nil?
 
-        if updated_hosts != @all_hosts
-          apply_cached_availability(updated_hosts)
-          @all_hosts = updated_hosts
-        end
+        replace_hosts(updated_hosts) if updated_hosts != @all_hosts
 
         true
       end
@@ -194,6 +202,27 @@ module AwsAdvancedRubyDriverWrapper
       end
 
       private
+
+      # Makes +hosts+ the host list and tells subscribers (see Utils::Events::HostListChangedEvent) that it changed.
+      def replace_hosts(hosts)
+        apply_cached_availability(hosts)
+        @all_hosts = hosts
+        publish_host_list_changed
+      end
+
+      # A subscriber that fails must not break the connection that refreshed the list, and the publisher already logs
+      # subscriber errors, so only a failure to publish is handled here.
+      def publish_host_list_changed
+        publisher = @service_container.event_publisher
+        wrapper_props = @service_container.connection_service&.wrapper_props
+        return if publisher.nil? || wrapper_props.nil?
+
+        publisher.publish(
+          Utils::Events::HostListChangedEvent.new(cluster_id: PropertyDefinition::CLUSTER_ID.get_string(wrapper_props))
+        )
+      rescue StandardError => e
+        logger.warn { "Failed to publish the host list change: #{e.message}" }
+      end
 
       def apply_cached_availability(hosts)
         hosts.each do |host|

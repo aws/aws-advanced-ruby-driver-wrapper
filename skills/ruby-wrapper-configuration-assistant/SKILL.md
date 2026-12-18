@@ -704,6 +704,7 @@ This table is the complete list of built-in plugin codes as of the version basel
 | 300 | `initial_connection` |
 | 400 | `failover` |
 | 500 | `gdb_failover` |
+| 1600 | `fastest_response` |
 | 1800 | `iam` |
 | 1900 | `secrets_manager` |
 | 2000 | `federated_auth` 1.1.0+ |
@@ -1085,6 +1086,28 @@ production:
   connection_lifetime_action: reconnect
 ```
 
+### 5.11 `fastest_response` - Fastest response host selection
+
+Measures how long each host of the cluster takes to answer, in the background, so the `fastest_response` host selection strategy (§7) can pick the quickest one. The plugin selects nothing itself: name the strategy in `initial_connection_host_selector_strategy` or `failover_reader_host_selector_strategy`. Naming the strategy without `fastest_response` in `wrapper_plugins` raises `AwsError` at connection setup.
+
+- **How it measures:** one monitor per `cluster_id`, shared by every connection in the process, keeps one monitoring connection per host. Every `fastest_response_measurement_interval_sec` it runs `SELECT 1` five times on each host; the mean is the host's response time. A failed probe removes the host's measurement, and a measurement expires after three intervals.
+- **Ranking:** hosts without a fresh measurement rank after measured hosts. Exact ties, and every choice until the first measurements arrive, are random.
+- **Shared monitor:** the first connection to start it decides the interval, timeout, credentials and `frt_monitoring_` overrides for every connection with the same `cluster_id`; later values are ignored. Give them identical settings.
+- **Lifetime:** it runs while any connection using the plugin is open. Otherwise it exits after 10 minutes (or twice the interval, if longer) without the strategy or plugin being used, and the next host selection or connection starts it again.
+- **Monitoring connections** are opened like the topology monitor's, so authentication plugins apply. Override their driver options with the `frt_monitoring_` prefix (§6.2).
+
+**Parameters:**
+
+| Name | Type | Default | Description |
+|---|---|---|---|
+| `fastest_response_measurement_interval_sec` | Float | `30` | Seconds between measurements. Must be positive. |
+| `fastest_response_measurement_timeout_sec` | Float | `10` | Timeout in seconds for one round trip, set as `read_timeout` (MySQL drivers) or `pg_query_timeout_sec` (PostgreSQL). A shorter value set on the connection itself is kept. `0` sets none, leaving the connection's own timeouts or the 5-second monitoring default. |
+
+```yaml
+  wrapper_plugins: failover,initial_connection,fastest_response
+  failover_reader_host_selector_strategy: fastest_response
+```
+
 ---
 
 ## 6. Wrapper-Wide Parameters Reference
@@ -1107,12 +1130,13 @@ All plugin parameters are listed per plugin in §5. Driver options - TLS options
 
 ### 6.2 Monitoring-connection property prefixes
 
-The wrapper opens its own connections for topology discovery and Blue/Green status. A prefix applies a setting only to those connections; it is stripped before the setting reaches the driver.
+The wrapper opens its own connections for topology discovery, Blue/Green status and response-time measurement. A prefix applies a setting only to those connections; it is stripped before the setting reaches the driver.
 
 | Prefix                 | Applies to                                                                    |
 |------------------------|-------------------------------------------------------------------------------|
 | `topology_monitoring_` | Topology monitor connections (`failover`, `gdb_failover`, topology discovery) |
 | `bg_monitoring_`       | `bg` status-monitoring connections                                            |
+| `frt_monitoring_`      | `fastest_response` response-time measurement connections                      |
 
 Use them to give monitor connections their own timeouts, separate from application connections (see the note on what a short monitor connect timeout does and doesn't do in §5.1). There are no other monitoring prefixes.
 
@@ -1212,6 +1236,7 @@ Used by `initial_connection_host_selector_strategy` and `failover_reader_host_se
 |---|---|
 | `random` | Picks uniformly at random among available hosts matching the requested role. **Default.** Before `[Unreleased]`, the only built-in strategy. |
 | `round_robin` `[Unreleased]` | Takes turns across the available hosts matching the requested role, in order of host name. Optionally weighted (below). |
+| `fastest_response` | Picks the available host with the lowest measured response time. Needs the `fastest_response` plugin (§5.11); without it connection setup raises `AwsError`. Hosts not yet measured rank last. |
 
 **`round_robin` parameters** `[Unreleased]` (wrapper-wide, all optional):
 
@@ -1249,7 +1274,7 @@ AwsAdvancedRubyDriverWrapper::Services::HostService.register_host_selector('leas
   failover_reader_host_selector_strategy: least_lag
 ```
 
-Constraints: a selector is shared process-wide, so `select_host` must be thread-safe; built-in names (`random`, and from `[Unreleased]` `round_robin`) can't be overridden; the selector must filter out unavailable hosts itself. From `[Unreleased]`, `props` is the connection's wrapper parameters (Symbol keys; treat it as read-only); before, it was `nil`.
+Constraints: a selector is shared process-wide, so `select_host` must be thread-safe; the built-in names can't be overridden; the selector must filter out unavailable hosts itself.
 
 **Strategy names and case.** Before 1.1.0 (known issue in 1.0.1): the configured name is lowercased before lookup while registered names are matched exactly, so a selector registered with uppercase letters is never found - register names in lowercase. From 1.1.0, names are case-insensitive and surrounding whitespace is ignored.
 
@@ -1640,6 +1665,7 @@ All under `AwsAdvancedRubyDriverWrapper::Errors`, subclasses of `AwsError`:
 | New connections fail hours after deploy while existing ones keep working. `iam`: the database rejects the token (`PAM authentication failed` / MySQL `Access denied`; under Active Record usually `ActiveRecord::DatabaseConnectionError` with the username/password message). `secrets_manager`: the secret fetch raises an AWS SDK error such as `ExpiredTokenException` | Temporary AWS credentials in environment variables expired. Tokens are still signed with them locally, so the database rejects them; a cached secret keeps working until it's dropped (20 minutes after the last successful fetch), then the fetch fails | Use a refreshing source (instance profile, task role, assume role in config) (§6.4) |
 | 1.1.0+ `Unsupported host selection strategy: '<name>'. Registered strategies: ...` | A misspelled strategy name, or a custom selector not registered before the connection was opened | Use `random` (or, from `[Unreleased]`, `round_robin`), fix the spelling, or register the selector at boot (§7) |
 | `[Unreleased]` `round_robin_host_weight_pairs must be a comma-separated list of <host>:<weight> pairs, where each weight is an integer greater than or equal to 1, got: <value>` / `round_robin_default_weight must be an integer greater than or equal to 1, got: <value>` (`ArgumentError`) | A malformed pair (missing host, colon, or weight; spaces around the weight) or a weight below 1 | Fix the value, e.g. `instance-1:1,instance-2:4`, keyed by instance identifier (§7) |
+| `The 'fastest_response' host selection strategy requires the 'fastest_response' plugin` (`AwsError`) | The strategy is named but `fastest_response` is not in `wrapper_plugins` | Add `fastest_response` to `wrapper_plugins` (§5.11) |
 | 1.1.0+ `SamlAuthError` from `federated_auth` / `okta` | Missing parameter, IdP sign-in rejected or unreachable, Okta MFA required, or STS refused the role | See §5.9; check `idp_endpoint` (host only), credentials, `iam_role_arn` / `iam_idp_arn` |
 | 1.1.0+ `<value> is not a valid telemetry_traces_backend` (or `telemetry_metrics_backend`) | `enable_telemetry: true` without both backends set | Set both to `otlp` or `none` (§6.5) |
 | 1.1.0+ `The kms_encryption plugin does not support the trilogy driver` | `kms_encryption` with `aws_trilogy` / `WrapperTrilogyClient` | Use `mysql2` for connections that need encryption |
@@ -1689,6 +1715,7 @@ Flag these whenever they appear in user configs:
 | `failover` / `initial_connection` on a single instance or community database | Nothing to fail over to or resolve | Leave them out (set `wrapper_plugins` explicitly) |
 | Several clusters without distinct `cluster_id` | Topology cache collisions, wrong-cluster failover | Distinct `cluster_id` per cluster |
 | Different `cluster_id` values for entries pointing at the same cluster | Duplicate monitor threads and caches | Same `cluster_id` for the same cluster |
+| Different `fastest_response_measurement_*`, credentials or `frt_monitoring_*` values on connections that share a `cluster_id` | The `fastest_response` monitor is shared per `cluster_id` and takes its interval, timeout, credentials and `frt_monitoring_*` overrides from whichever connection starts it first; later connections' values are silently ignored | Put identical values on every connection that shares the `cluster_id` |
 | IP / own domain host without `cluster_instance_host_pattern` | Topology discovery can't build per-instance hostnames | Set `cluster_instance_host_pattern` |
 | Asking for read/write splitting or per-query reader balancing | Not a wrapper feature in Ruby | Active Record roles (§3.7); a connection stays on the reader it opened |
 | Saying "reads inside a write transaction stay on the writer" | Only true for reads *outside* `connected_to(role: :reading)`. A `connected_to(role: :reading)` block inside an open write transaction still switches to the replica, so its reads don't see the transaction's uncommitted writes | Say precisely: reads outside the block use the writer (and see the transaction); reads inside the block go to a replica, outside the transaction (§3.7a) |

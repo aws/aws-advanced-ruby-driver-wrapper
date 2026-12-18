@@ -33,6 +33,7 @@ require_relative '../plugins/kms_encryption/kms_encryption_plugin'
 require_relative '../plugins/secrets_manager_plugin'
 require_relative '../plugins/blue_green/blue_green_plugin'
 require_relative '../plugins/custom_endpoint/custom_endpoint_plugin'
+require_relative '../plugins/fastest_response/fastest_response_plugin'
 require_relative 'plugin_call_context'
 
 module AwsAdvancedRubyDriverWrapper
@@ -49,6 +50,7 @@ module AwsAdvancedRubyDriverWrapper
         'custom_endpoint' => Plugins::CustomEndpoint::CustomEndpointPlugin,
         'dev' => Plugins::Dev::DeveloperPlugin,
         'failover' => Plugins::FailoverPlugin,
+        'fastest_response' => Plugins::FastestResponse::FastestResponsePlugin,
         'gdb_failover' => Plugins::Gdb::GdbFailoverPlugin,
         'iam' => Plugins::IamAuthPlugin,
         'federated_auth' => Plugins::FederatedAuth::FederatedAuthPlugin,
@@ -68,6 +70,7 @@ module AwsAdvancedRubyDriverWrapper
         Plugins::InitialConnectionStrategyPlugin => 300,
         Plugins::FailoverPlugin => 400,
         Plugins::Gdb::GdbFailoverPlugin => 500,
+        Plugins::FastestResponse::FastestResponsePlugin => 1600,
         Plugins::IamAuthPlugin => 1800,
         Plugins::SecretsManagerPlugin => 1900,
         Plugins::FederatedAuth::FederatedAuthPlugin => 2000,

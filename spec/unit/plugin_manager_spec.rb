@@ -637,6 +637,18 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Services::PluginManager do
       end
     end
 
+    context 'with the fastest_response plugin code' do
+      let(:fastest_response_plugin) { AwsAdvancedRubyDriverWrapper::Plugins::FastestResponse::FastestResponsePlugin }
+
+      it 'orders the plugin after failover and before iam' do
+        weights = described_class.plugin_weights
+        failover_weight = weights.fetch(AwsAdvancedRubyDriverWrapper::Plugins::FailoverPlugin)
+        iam_weight = weights.fetch(AwsAdvancedRubyDriverWrapper::Plugins::IamAuthPlugin)
+
+        expect(weights.fetch(fastest_response_plugin)).to be_between(failover_weight, iam_weight).exclusive
+      end
+    end
+
     it 'does not raise an error when all plugin codes are unique' do
       container = service_container_with_wrapper_props(wrapper_plugins: 'failover')
       expect { described_class.new(container) }.not_to raise_error
