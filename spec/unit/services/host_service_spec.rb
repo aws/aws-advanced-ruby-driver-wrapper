@@ -56,7 +56,9 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Services::HostService do
       host: 'writer-host',
       port: 5432,
       role: AwsAdvancedRubyDriverWrapper::Host::HostRole::WRITER,
-      id: 'writer-id'
+      id: 'writer-id',
+      weight: 7,
+      last_update_time: Time.utc(2026, 1, 2, 3, 4, 5)
     )
   end
 
@@ -490,6 +492,13 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Services::HostService do
       allow(host_list_provider).to receive(:force_refresh).with(false, 5.0).and_return(nil)
       service.force_refresh_host_list?
       expect(service.all_hosts).to eq([writer])
+    end
+
+    it 'takes the new hosts when they equal the current ones' do
+      fresh_writer = writer.deep_dup
+      allow(host_list_provider).to receive(:force_refresh).with(false, 5.0).and_return([fresh_writer])
+      service.force_refresh_host_list?
+      expect(service.all_hosts.first).to be(fresh_writer)
     end
   end
 

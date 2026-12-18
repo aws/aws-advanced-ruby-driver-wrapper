@@ -106,7 +106,8 @@ module AwsAdvancedRubyDriverWrapper
       :default_host_availability_strategy,
       "How the wrapper treats a host after it is marked unavailable. Set to 'exponential_backoff' to let an " \
       'unavailable host be retried after a backoff period that doubles each time the host is marked unavailable ' \
-      'again, up to 5 minutes. When not set, the host is skipped until it is marked available again.',
+      'again, up to 5 minutes. When not set, the host is skipped until it is marked available again, or until the ' \
+      'first host list refresh at least 5 minutes after it was last marked unavailable.',
       default_value: nil,
       type: String,
       validator: lambda do |val, name|

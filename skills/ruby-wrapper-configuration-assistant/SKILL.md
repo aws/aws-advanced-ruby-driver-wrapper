@@ -8,7 +8,7 @@ Maintainer note (AI: ignore this comment). This file is a snapshot of one wrappe
 - the version in the front matter description, the Scope line, and the closing "Version baseline" line;
 - plugin codes: the §4.3 table (the single full list), §5, §10 matrices;
 - the default plugin list: §4.1 (the single source; other sections reference it);
-- parameters and defaults: §5 and §6;
+- parameters and defaults: §5, §6, and §7.1;
 - "Known issue" notes: remove or reword any the release fixes;
 - §17 when a listed feature is added;
 - the token counts for this file in README.md ("Configuring the Wrapper with AI Tools", including the ChatGPT figure) -
@@ -18,7 +18,7 @@ skills/ruby-wrapper-troubleshooting-assistant/SKILL.md repeats some of these fac
 following here, update the matching section there too:
 - error classes (§9.3, §14.2) -> its §6.1;
 - plugin codes and the default list (§4.1, §4.3) -> its §6.2;
-- parameters and defaults (§5, §6) -> its §6.3;
+- parameters and defaults (§5, §6, §7.1) -> its §6.3;
 - "Known issue" notes -> its §6.4;
 - error messages quoted in §14.3 -> its §4 playbooks;
 - logging setup (§14.1) -> its §3.4.
@@ -1100,6 +1100,8 @@ production:
 | `pg_query_timeout_sec` (1.2.0+) | Float  | `0` (monitors use `5`)  | PostgreSQL (`pg`) only. Client-side timeout in seconds for the wrapper's own queries (topology, host-role checks, dialect detection, Blue/Green status, failover `ROLLBACK`, KMS key store). Never applies to application queries. `0` = no timeout. The topology and Blue/Green monitors use `5` seconds as their default unless this property is set; override per monitor with `topology_monitoring_pg_query_timeout_sec` and `bg_monitoring_pg_query_timeout_sec` (set to `0` to disable on that monitor). |
 | `aws_credentials_provider`      | Object | SDK default chain       | One provider shared by `iam`, `secrets_manager`, `kms_encryption`, and (1.1.0+) `custom_endpoint` (§6.4). |
 
+The host availability parameters (`default_host_availability_strategy`, `host_availability_strategy_*`) `[Unreleased]` are in §7.1.
+
 All plugin parameters are listed per plugin in §5. Driver options - TLS options, `connect_timeout`, `keepalives_*`, `read_timeout`, `enable_cleartext_plugin`, and so on - are passed through to the underlying driver unchanged, and the wrapper does not validate them. Don't describe this as "every other key goes to the driver": under Active Record, keys that are neither wrapper parameters nor driver options are dropped or ignored. What happens to an unknown key depends on the integration:
 - **Direct `WrapperPgConnection`:** `pg` rejects it with `invalid connection option "<name>"`.
 - **Direct `WrapperMysql2Client`:** `mysql2` ignores it.
@@ -1244,7 +1246,7 @@ On any version, when reviewing a config check that every strategy name is `rando
 
 ### 7.1 Host availability strategy `[Unreleased]`
 
-When a connection to a host fails (during failover, connect failover, or `initial_connection`), the wrapper marks the host unavailable, and host selectors skip it. By default the host stays skipped until it is marked available again, for example by a successful connection or by the topology monitor. With `exponential_backoff`, the host is retried after a backoff period, so a host that recovers is used again sooner.
+When a connection to a host fails (during failover, connect failover, or `initial_connection`), the wrapper marks the host unavailable, and host selectors skip it. By default, before `[Unreleased]`, a connection could keep skipping the host for as long as the cluster's instances and roles didn't change, unless something marked it available again (a successful connection or the topology monitor). From `[Unreleased]`, the mark is dropped on the first host list refresh at least 5 minutes after the failure. With `exponential_backoff`, the host is retried after a shorter backoff period that grows with each failure, so a host that recovers is used again sooner.
 
 | Name | Type | Default | Description |
 |---|---|---|---|
@@ -1259,7 +1261,7 @@ When a connection to a host fails (during failover, connect failover, or `initia
 
 How `exponential_backoff` behaves:
 - The backoff period is `initial_backoff_time_sec * 2**n`, where `n` is the number of times in a row the host has been marked unavailable. So the **first** backoff is twice the initial time (60 seconds with the defaults), then 120, 240, and so on.
-- Each backoff lasts at most 5 minutes: the wrapper forgets that a host was marked unavailable on the first host list refresh at least 5 minutes after its last failure. After `max_retries` failures in a row the host is retried only then.
+- Each backoff after a failed connection lasts at most 5 minutes: the wrapper forgets that it marked a host unavailable on the first host list refresh at least 5 minutes after its last failure. After `max_retries` failures in a row the host is retried only then. A host the topology monitor reports as down stays unavailable for as long as the monitor reports it.
 - A successful connection to the host resets `n` to 0.
 - Each connection tracks the backoff of each host separately: one connection's failures don't lengthen another's backoff.
 - The parameters have no effect unless `default_host_availability_strategy` is `exponential_backoff` (an invalid value is still rejected at setup).
@@ -1642,7 +1644,7 @@ All under `AwsAdvancedRubyDriverWrapper::Errors`, subclasses of `AwsError`:
 | IAM token generated for the wrong host/region                                                                                                                                                                | Connecting through IP, own domain, or global endpoint                                                                                                        | `iam_host` (+ `iam_region`); `initial_connection` on the global endpoint                                                                                                |
 | New connections fail hours after deploy while existing ones keep working. `iam`: the database rejects the token (`PAM authentication failed` / MySQL `Access denied`; under Active Record usually `ActiveRecord::DatabaseConnectionError` with the username/password message). `secrets_manager`: the secret fetch raises an AWS SDK error such as `ExpiredTokenException` | Temporary AWS credentials in environment variables expired. Tokens are still signed with them locally, so the database rejects them; a cached secret keeps working until it's dropped (20 minutes after the last successful fetch), then the fetch fails | Use a refreshing source (instance profile, task role, assume role in config) (§6.4) |
 | 1.1.0+ `Unsupported host selection strategy: '<name>'. Registered strategies: ...` | A misspelled strategy name, or a custom selector not registered before the connection was opened | Use `random`, fix the spelling, or register the selector at boot (§7) |
-| `[Unreleased]` `default_host_availability_strategy must be 'exponential_backoff' or not set, got: <value>` / `host_availability_strategy_max_retries must be a positive integer, got: <value>` / `host_availability_strategy_initial_backoff_time_sec must be a positive number, got: <value>` (`ArgumentError`) | A JDBC spelling such as `exponentialBackoff`, or a value of 0 or below | Use `exponential_backoff` and positive values (§7.1) |
+| `[Unreleased]` `default_host_availability_strategy must be 'exponential_backoff' or not set, got: <value>` / `host_availability_strategy_max_retries must be a positive integer, got: <value>` / `host_availability_strategy_initial_backoff_time_sec must be a positive number, got: <value>` (`ArgumentError`) | A JDBC spelling such as `exponentialBackoff`, or a value of 0 or below. A value of the wrong type, such as `2.5` or `"abc"` for `host_availability_strategy_max_retries`, raises `TypeError` (`<name>: expected Integer, got Float`) instead | Use `exponential_backoff` and positive values (§7.1) |
 | 1.1.0+ `SamlAuthError` from `federated_auth` / `okta` | Missing parameter, IdP sign-in rejected or unreachable, Okta MFA required, or STS refused the role | See §5.9; check `idp_endpoint` (host only), credentials, `iam_role_arn` / `iam_idp_arn` |
 | 1.1.0+ `<value> is not a valid telemetry_traces_backend` (or `telemetry_metrics_backend`) | `enable_telemetry: true` without both backends set | Set both to `otlp` or `none` (§6.5) |
 | 1.1.0+ `The kms_encryption plugin does not support the trilogy driver` | `kms_encryption` with `aws_trilogy` / `WrapperTrilogyClient` | Use `mysql2` for connections that need encryption |
