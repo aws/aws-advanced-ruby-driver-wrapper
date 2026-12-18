@@ -239,12 +239,10 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Services::HostService do
       service.set_availability(ip_writer, :unavailable)
 
       refreshed_writer = writer.deep_dup.tap { |h| h.availability = :available }
-      # The cache is only consulted when the refreshed list differs from the current one.
-      new_reader = AwsAdvancedRubyDriverWrapper::Host::HostInfo.new(host: 'new-reader-host', port: 5432, id: 'new-reader-id')
-      service.host_list_provider = instance_double('HostListProvider', refresh: [refreshed_writer, new_reader])
+      service.host_list_provider = instance_double('HostListProvider', refresh: [refreshed_writer])
       service.refresh_host_list
 
-      expect(refreshed_writer.availability).to eq(:unavailable)
+      expect(service.all_hosts.first.availability).to eq(:unavailable)
     end
 
     it 'keeps the pass-through availability strategy when no strategy is configured' do
@@ -381,10 +379,10 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Services::HostService do
       plain_service.refresh_host_list
 
       service.set_availability(writer, :unavailable)
+      plain_writer = own_host(plain_service, writer.host)
 
-      expect(plain_service.all_hosts.first).to be(writer)
-      expect(writer.availability_strategy).to be_instance_of(AwsAdvancedRubyDriverWrapper::Host::HostAvailabilityStrategy)
-      expect(writer.availability).to eq(:available)
+      expect(plain_writer.availability_strategy).to be_instance_of(AwsAdvancedRubyDriverWrapper::Host::HostAvailabilityStrategy)
+      expect(plain_writer.availability).to eq(:available)
     end
 
     context 'with max retries of 1' do
@@ -451,20 +449,45 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Services::HostService do
         allow(host_list_provider).to receive(:refresh).and_return([fresh_writer])
       end
 
-      it 'takes the new hosts and restores a recent mark on them' do
+      it 'takes copies of the new hosts and restores a recent mark on them' do
         service.refresh_host_list
 
-        expect(service.all_hosts.first).to be(fresh_writer)
-        expect(fresh_writer.availability).to eq(:unavailable)
+        expect(service.all_hosts.first).not_to be(fresh_writer)
+        expect(service.all_hosts.first.availability).to eq(:unavailable)
+        expect(fresh_writer.availability).to eq(:available)
       end
 
-      it 'takes the new hosts as they are once the mark has expired' do
+      it 'takes copies of the new hosts as they are once the mark has expired' do
         clock_at(301)
         service.refresh_host_list
 
-        expect(service.all_hosts.first).to be(fresh_writer)
-        expect(fresh_writer.availability).to eq(:available)
+        expect(service.all_hosts.first.availability).to eq(:available)
       end
+    end
+
+    it 'sees availability that the topology monitor sets on the provider hosts' do
+      monitor_writer = writer.deep_dup.tap { |h| h.raw_availability = :unavailable }
+      allow(host_list_provider).to receive(:refresh).and_return([monitor_writer])
+      service.refresh_host_list
+
+      expect(service.all_hosts.first.availability).to eq(:unavailable)
+    end
+
+    it 'does not share marks with other connections' do
+      provider_hosts = [writer.deep_dup]
+      allow(host_list_provider).to receive(:refresh).and_return(provider_hosts)
+      other_service = described_class.new(service_container)
+      other_service.host_list_provider = host_list_provider
+      service.refresh_host_list
+      other_service.refresh_host_list
+
+      service.set_availability(writer, :unavailable)
+      service.refresh_host_list
+      other_service.refresh_host_list
+
+      expect(service.all_hosts.first.availability).to eq(:unavailable)
+      expect(other_service.all_hosts.first.availability).to eq(:available)
+      expect(provider_hosts.first.raw_availability).to eq(:available)
     end
   end
 
@@ -495,10 +518,11 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Services::HostService do
     end
 
     it 'takes the new hosts when they equal the current ones' do
-      fresh_writer = writer.deep_dup
+      fresh_writer = writer.deep_dup.tap { |h| h.weight = 42 }
       allow(host_list_provider).to receive(:force_refresh).with(false, 5.0).and_return([fresh_writer])
       service.force_refresh_host_list?
-      expect(service.all_hosts.first).to be(fresh_writer)
+      expect(service.all_hosts.first.weight).to eq(42)
+      expect(service.all_hosts.first).not_to be(fresh_writer)
     end
   end
 

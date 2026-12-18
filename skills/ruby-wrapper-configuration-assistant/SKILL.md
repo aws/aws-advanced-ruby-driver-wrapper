@@ -1246,7 +1246,7 @@ On any version, when reviewing a config check that every strategy name is `rando
 
 ### 7.1 Host availability strategy `[Unreleased]`
 
-When a connection to a host fails (during failover, connect failover, or `initial_connection`), the wrapper marks the host unavailable, and host selectors skip it. By default, before `[Unreleased]`, a connection could keep skipping the host for as long as the cluster's instances and roles didn't change, unless something marked it available again (a successful connection or the topology monitor). From `[Unreleased]`, the mark is dropped on the first host list refresh at least 5 minutes after the failure. With `exponential_backoff`, the host is retried after a shorter backoff period that grows with each failure, so a host that recovers is used again sooner.
+When a connection to a host fails (during failover, connect failover, or `initial_connection`), the wrapper marks the host unavailable, and host selectors skip it. By default, before `[Unreleased]`, a connection could keep skipping the host for as long as the cluster's instances and roles didn't change, unless something marked it available again (a successful connection or the topology monitor). From `[Unreleased]`, the mark is dropped on the first host list refresh at least 5 minutes after the failure. Before `[Unreleased]`, other connections to the same cluster could also see the mark, depending on timing; from `[Unreleased]`, each connection keeps its own marks, so a failure on one connection doesn't make the others skip the host. With `exponential_backoff`, the host is retried after a shorter backoff period that grows with each failure, so a host that recovers is used again sooner.
 
 | Name | Type | Default | Description |
 |---|---|---|---|

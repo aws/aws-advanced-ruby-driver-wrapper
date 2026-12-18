@@ -144,7 +144,7 @@ module AwsAdvancedRubyDriverWrapper
         return if host.nil?
 
         host.availability = availability
-        @last_seen_raw_availability[host.url] = availability if availability_strategy_configured?
+        @last_seen_raw_availability[host.url] = availability
         # Keyed by the matched topology host, whose URL refreshed hosts are looked up by. The caller's URL can differ,
         # for example when it has no port.
         @availability_cache.put(host.url, availability)
@@ -189,46 +189,32 @@ module AwsAdvancedRubyDriverWrapper
 
       private
 
+      # Takes copies of the provider's current hosts, even when they equal the current ones: HostInfo#== compares
+      # only host, port and role, and the topology monitor replaces the hosts with new, available ones on each update.
       def update_host_list(updated_hosts)
         return if updated_hosts.nil?
 
-        if availability_strategy_configured?
-          @all_hosts = hosts_with_availability_strategies(updated_hosts)
-          return
-        end
-
-        # Always take the provider's current hosts, even when they equal the current ones: HostInfo#== compares only
-        # host, port and role, and the topology monitor replaces the hosts with new, available ones on each update.
-        # Keeping the old hosts would keep an unavailable mark on them after it expired from the cache.
-        apply_cached_availability(updated_hosts)
-        @all_hosts = updated_hosts
+        @all_hosts = own_copies(updated_hosts)
       end
 
-      def apply_cached_availability(hosts)
-        hosts.each do |host|
-          availability = @availability_cache.get(host.url)
-          next if availability.nil?
-
-          host.availability = availability
-        end
-      end
-
-      def availability_strategy_configured?
-        Host::HostAvailabilityStrategyFactory.configured?(@service_container.connection_service&.wrapper_props)
-      end
-
-      # Returns copies of the given hosts, each with this service's availability strategy for its URL.
+      # Returns copies of the given hosts, with the availability this service knows of restored on them.
       #
       # The hosts from a host list provider can be shared by every connection to the cluster, and are replaced on
-      # each topology update, so this service works on copies of its own: each URL keeps one strategy for the life
-      # of the service, and its backoff state survives refreshes. The copies are made on every refresh, so that
-      # availability the topology monitor sets on the provider's hosts is still seen.
-      def hosts_with_availability_strategies(hosts)
+      # each topology update, so this service works on copies of its own: marking a host here never changes what
+      # another connection sees. The copies are made on every refresh, so that availability the topology monitor
+      # sets on the provider's hosts is still seen.
+      #
+      # When an availability strategy is configured, each URL keeps one strategy for the life of the service, so
+      # its backoff state survives refreshes. Otherwise the copies keep the pass-through strategy.
+      def own_copies(hosts)
         props = @service_container.connection_service&.wrapper_props
+        configured = Host::HostAvailabilityStrategyFactory.configured?(props)
         hosts.map do |host|
           copy = host.deep_dup
-          copy.availability_strategy = @availability_strategies.compute_if_absent(copy.url) do
-            Host::HostAvailabilityStrategyFactory.create(props)
+          if configured
+            copy.availability_strategy = @availability_strategies.compute_if_absent(copy.url) do
+              Host::HostAvailabilityStrategyFactory.create(props)
+            end
           end
           restore_availability(copy, @availability_cache.get(copy.url) || host.raw_availability)
           copy
