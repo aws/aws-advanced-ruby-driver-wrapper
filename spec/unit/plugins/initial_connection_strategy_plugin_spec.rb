@@ -117,6 +117,18 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::InitialConnectionStrategyP
       expect { build_plugin(initial_connection_host_selector_strategy: 'randon') }
         .to raise_error(AwsAdvancedRubyDriverWrapper::Errors::AwsError, /Unsupported host selection strategy: 'randon'/)
     end
+
+    it 'raises an error when initial_connection_host_selector_strategy is fastest_response without the fastest_response plugin' do
+      expect do
+        build_plugin(initial_connection_host_selector_strategy: 'fastest_response', wrapper_plugins: 'initial_connection')
+      end.to raise_error(AwsAdvancedRubyDriverWrapper::Errors::AwsError, /requires the 'fastest_response' plugin/)
+    end
+
+    it 'accepts initial_connection_host_selector_strategy fastest_response with the fastest_response plugin' do
+      expect do
+        build_plugin(initial_connection_host_selector_strategy: 'fastest_response', wrapper_plugins: 'initial_connection,fastest_response')
+      end.not_to raise_error
+    end
   end
 
   describe '#subscribed_methods' do

@@ -266,6 +266,11 @@ module AwsAdvancedRubyDriverWrapper
         driver_props[:connect_timeout] ||= DEFAULT_MONITORING_TIMEOUT_SEC
       end
 
+      # libpq has no client-side query timeout, so the wrapper bounds its own queries (see #with_query_timeout).
+      def query_timeout_property
+        %i[wrapper_props pg_query_timeout_sec]
+      end
+
       # The [timeout_sec, close_on_timeout] in force for +connection+ on this fiber, or nil.
       def query_timeout_for(connection)
         Thread.current[QUERY_TIMEOUT_SCOPE_KEY]&.[](connection)

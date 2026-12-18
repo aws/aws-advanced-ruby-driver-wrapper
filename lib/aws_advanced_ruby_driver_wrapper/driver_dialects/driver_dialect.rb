@@ -196,6 +196,14 @@ module AwsAdvancedRubyDriverWrapper
         nil
       end
 
+      # Where this driver reads the timeout that bounds one query from, so a plugin that owns a connection (a monitor)
+      # can set it without knowing the driver.
+      # @return [Array(Symbol, Symbol), nil] +[:wrapper_props, key]+ or +[:driver_props, key]+, or nil if the driver
+      #   has no such timeout
+      def query_timeout_property
+        nil
+      end
+
       # Applies default socket/connect timeouts to monitoring connection driver props.
       # These ensure that a query or close on a dead connection raises a timeout error
       # rather than hanging indefinitely or segfaulting.

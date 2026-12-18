@@ -171,6 +171,20 @@ module AwsAdvancedRubyDriverWrapper
       type: Integer,
       validator: ->(val, name) { Host::HostWeightPairs.parse_weight(val, name) }
     )
+    # -- Fastest Response --
+    FASTEST_RESPONSE_MEASUREMENT_INTERVAL_SEC = WrapperProperty.new(
+      :fastest_response_measurement_interval_sec,
+      'Interval in seconds between measurements of the response time of each database host, used by the ' \
+      'fastest_response plugin and host selection strategy.',
+      default_value: 30.0, type: Float, validator: POSITIVE_FLOAT
+    )
+    FASTEST_RESPONSE_MEASUREMENT_TIMEOUT_SEC = WrapperProperty.new(
+      :fastest_response_measurement_timeout_sec,
+      'Timeout in seconds for one response time measurement round trip. A shorter read_timeout (MySQL drivers) or ' \
+      'pg_query_timeout_sec (PostgreSQL) set on the connection itself is kept. 0 sets none, leaving the ' \
+      'connection\'s own timeouts or the 5-second monitoring default.',
+      default_value: 10.0, type: Float, validator: NON_NEGATIVE_FLOAT
+    )
     # -- Failover --
     FAILOVER_TIMEOUT_SEC = WrapperProperty.new(
       :failover_timeout_sec,
@@ -564,10 +578,12 @@ module AwsAdvancedRubyDriverWrapper
     # Plugins define their own prefix here.
     TOPOLOGY_MONITORING_PREFIX = 'topology_monitoring_'
     BG_MONITORING_PROPERTY_PREFIX = 'bg_monitoring_'
+    FRT_MONITORING_PREFIX = 'frt_monitoring_'
 
     KNOWN_PREFIXES = [
       TOPOLOGY_MONITORING_PREFIX,
-      BG_MONITORING_PROPERTY_PREFIX
+      BG_MONITORING_PROPERTY_PREFIX,
+      FRT_MONITORING_PREFIX
     ].freeze
 
     BG_STORAGE_NAMESPACE = '941d00a8-8238-4f7d-bf59-771bff783a8e'

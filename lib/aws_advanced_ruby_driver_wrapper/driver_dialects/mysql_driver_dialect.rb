@@ -96,6 +96,11 @@ module AwsAdvancedRubyDriverWrapper
         driver_props[:connect_timeout] ||= DEFAULT_MONITORING_TIMEOUT_SEC
       end
 
+      # mysql2 and trilogy both pass read_timeout to the server connection and enforce it.
+      def query_timeout_property
+        %i[driver_props read_timeout]
+      end
+
       CLOSE_LOCK_IVAR = :@aws_advanced_ruby_driver_wrapper_close_lock
       CLOSE_LOCK_GUARD = Mutex.new
       private_constant :CLOSE_LOCK_IVAR, :CLOSE_LOCK_GUARD

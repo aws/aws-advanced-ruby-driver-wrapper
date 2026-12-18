@@ -28,6 +28,8 @@ module Integration
     # serialized here.
     TOXIPROXY_MUTEX = Mutex.new
 
+    LATENCY_TOXIC_NAME = 'latency'
+
     class << self
       def disable_all_connectivity
         TestEnvironment.current.proxy_infos.each { |p| disable_proxy_instance(p) }
@@ -67,6 +69,22 @@ module Integration
         enable_proxy_connectivity(TestEnvironment.current.proxy_info(instance_name))
       end
 
+      # Delays every response from an instance by adding a Toxiproxy latency toxic to its proxy.
+      #
+      # @param instance_name [String] the instance id the proxy was registered under
+      # @param latency_ms [Integer] the delay added to each downstream chunk, in milliseconds
+      def set_latency(instance_name, latency_ms)
+        proxy_info = TestEnvironment.current.proxy_info(instance_name)
+        clear_proxy_latency(proxy_info)
+        add_latency_toxic(proxy_info, latency_ms)
+        TestUtils.logger.debug("Testing.SetLatency: #{proxy_info.proxy.name} #{latency_ms}ms")
+      end
+
+      # Removes the latency toxic from every proxy.
+      def clear_all_latencies
+        TestEnvironment.current.proxy_infos.each { |p| clear_proxy_latency(p) }
+      end
+
       private
 
       def disable_proxy_instance(proxy_info)
@@ -101,6 +119,22 @@ module Integration
         req = Net::HTTP::Post.new(uri, 'Content-Type' => 'application/json')
         req.body = body
         Net::HTTP.start(uri.host, uri.port) { |http| http.request(req) }
+      end
+
+      def add_latency_toxic(proxy_info, latency_ms)
+        uri = URI("http://#{proxy_info.control_host}:#{proxy_info.control_port}/proxies/#{URI.encode_www_form_component(proxy_info.proxy.name)}/toxics")
+        body = JSON.generate(type: 'latency', name: LATENCY_TOXIC_NAME, stream: 'downstream', toxicity: 1.0,
+                             attributes: { latency: latency_ms })
+        req = Net::HTTP::Post.new(uri, 'Content-Type' => 'application/json')
+        req.body = body
+        Net::HTTP.start(uri.host, uri.port) { |http| http.request(req) }
+      end
+
+      def clear_proxy_latency(proxy_info)
+        TOXIPROXY_MUTEX.synchronize do
+          Toxiproxy.host = "http://#{proxy_info.control_host}:#{proxy_info.control_port}"
+          proxy_info.proxy.toxics.each { |toxic| toxic.destroy if toxic.name == LATENCY_TOXIC_NAME }
+        end
       end
 
       def enable_proxy_connectivity(proxy_info)

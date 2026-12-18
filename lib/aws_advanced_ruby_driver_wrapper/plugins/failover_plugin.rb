@@ -58,7 +58,7 @@ module AwsAdvancedRubyDriverWrapper
         @retry_util = Utils::RetryUtil.new(service_container)
         @failover_timeout = PropertyDefinition::FAILOVER_TIMEOUT_SEC.get_float(props)
         @reader_selector_strategy = PropertyDefinition::FAILOVER_READER_HOST_SELECTOR_STRATEGY.get(props)
-        Services::HostService.validate_strategy!(@reader_selector_strategy)
+        Services::HostService.validate_strategy!(@reader_selector_strategy, props)
         @failover_mode = nil
         @rds_url_type = nil
         @closed_explicitly = false

@@ -415,4 +415,10 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::DriverDialects::Mysql2DriverDialect
       expect(unnamed).to be_empty
     end
   end
+
+  describe '#query_timeout_property' do
+    it 'names read_timeout in the driver props' do
+      expect(dialect.query_timeout_property).to eq(%i[driver_props read_timeout])
+    end
+  end
 end
