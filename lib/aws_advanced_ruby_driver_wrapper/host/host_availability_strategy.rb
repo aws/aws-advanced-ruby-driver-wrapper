@@ -22,6 +22,11 @@ module AwsAdvancedRubyDriverWrapper
       def host_availability=(_host_availability)
         # Intentionally do nothing.
       end
+
+      # Records the availability a host list refresh shows for the host, as opposed to one a connection found.
+      def observe_availability(_host_availability)
+        # Intentionally do nothing.
+      end
     end
   end
 end

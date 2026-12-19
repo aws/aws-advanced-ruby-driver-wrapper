@@ -8,7 +8,7 @@ Maintainer note (AI: ignore this comment). This file is a snapshot of one wrappe
 - the version in the front matter description, the Scope line, and the closing "Version baseline" line;
 - plugin codes: the §4.3 table (the single full list), §5, §10 matrices;
 - the default plugin list: §4.1 (the single source; other sections reference it);
-- parameters and defaults: §5 and §6;
+- parameters and defaults: §5, §6, and §7.1;
 - "Known issue" notes: remove or reword any the release fixes;
 - §17 when a listed feature is added;
 - the token counts for this file in README.md ("Configuring the Wrapper with AI Tools", including the ChatGPT figure) -
@@ -18,7 +18,7 @@ skills/ruby-wrapper-troubleshooting-assistant/SKILL.md repeats some of these fac
 following here, update the matching section there too:
 - error classes (§9.3, §14.2) -> its §6.1;
 - plugin codes and the default list (§4.1, §4.3) -> its §6.2;
-- parameters and defaults (§5, §6) -> its §6.3;
+- parameters and defaults (§5, §6, §7.1) -> its §6.3;
 - "Known issue" notes -> its §6.4;
 - error messages quoted in §14.3 -> its §4 playbooks;
 - logging setup (§14.1) -> its §3.4.
@@ -1100,6 +1100,8 @@ production:
 | `pg_query_timeout_sec` (1.2.0+) | Float  | `0` (monitors use `5`)  | PostgreSQL (`pg`) only. Client-side timeout in seconds for the wrapper's own queries (topology, host-role checks, dialect detection, Blue/Green status, failover `ROLLBACK`, KMS key store). Never applies to application queries. `0` = no timeout. The topology and Blue/Green monitors use `5` seconds as their default unless this property is set; override per monitor with `topology_monitoring_pg_query_timeout_sec` and `bg_monitoring_pg_query_timeout_sec` (set to `0` to disable on that monitor). |
 | `aws_credentials_provider`      | Object | SDK default chain       | One provider shared by `iam`, `secrets_manager`, `kms_encryption`, and (1.1.0+) `custom_endpoint` (§6.4). |
 
+The host availability parameters (`default_host_availability_strategy`, `host_availability_strategy_*`) `[Unreleased]` are in §7.1.
+
 All plugin parameters are listed per plugin in §5. Driver options - TLS options, `connect_timeout`, `keepalives_*`, `read_timeout`, `enable_cleartext_plugin`, and so on - are passed through to the underlying driver unchanged, and the wrapper does not validate them. Don't describe this as "every other key goes to the driver": under Active Record, keys that are neither wrapper parameters nor driver options are dropped or ignored. What happens to an unknown key depends on the integration:
 - **Direct `WrapperPgConnection`:** `pg` rejects it with `invalid connection option "<name>"`.
 - **Direct `WrapperMysql2Client`:** `mysql2` ignores it.
@@ -1260,6 +1262,28 @@ Constraints: a selector is shared process-wide, so `select_host` must be thread-
 From 1.1.0, connection setup rejects it (when `failover`, `gdb_failover`, or `initial_connection` is enabled): `Unsupported host selection strategy: '<name>'. Registered strategies: <names>. Register a custom strategy with AwsAdvancedRubyDriverWrapper::Services::HostService.register_host_selector before opening a connection that uses it.` A selector that raises while selecting is logged as a warning and treated as finding no host.
 
 On any version, when reviewing a config check that every strategy name is `random` (or, from `[Unreleased]`, `round_robin`) or a selector the app registers at boot, before any connection is opened. Note that `round_robin_*` parameters have no effect unless a strategy property names `round_robin` (an invalid value is still rejected at setup).
+
+### 7.1 Host availability strategy `[Unreleased]`
+
+When a connection to a host fails (during failover, connect failover, or `initial_connection`), the wrapper marks the host unavailable, and host selectors skip it. By default, before `[Unreleased]`, a connection could keep skipping the host for as long as the cluster's instances and roles didn't change, unless something marked it available again (a successful connection or the topology monitor). From `[Unreleased]`, the mark is dropped on the first host list refresh at least 5 minutes after the failure. Before `[Unreleased]`, other connections to the same cluster could also see the mark, depending on timing; from `[Unreleased]`, every connection in the process sees it on its next host list refresh, so one failed connection spares the others a timeout. With `exponential_backoff`, the host is retried after a shorter backoff period that grows with each failure, so a host that recovers is used again sooner.
+
+| Name | Type | Default | Description |
+|---|---|---|---|
+| `default_host_availability_strategy` | String | none | `exponential_backoff`, or not set for the default behavior. Case-insensitive. Any other value raises at setup. |
+| `host_availability_strategy_initial_backoff_time_sec` | Float | `60.0` | First backoff period in seconds. Must be positive. |
+| `host_availability_strategy_max_retries` | Integer | `5` | Failures in a row after which the host is no longer retried after a backoff period. Must be at least 1; `1` disables those retries. |
+
+```yaml
+  default_host_availability_strategy: exponential_backoff
+  host_availability_strategy_initial_backoff_time_sec: 10
+```
+
+How `exponential_backoff` behaves:
+- The backoff period is `initial_backoff_time_sec * 2**(n - 1)`, where `n` is the number of failures in a row. Failures reported while the host is still backing off, for example by connections that tried it at the same time, count as one. So the first backoff is `initial_backoff_time_sec` (60 seconds with the defaults), then 120, 240, and so on. This differs from the JDBC and Python wrappers, whose first backoff is twice their `initial_backoff_time_sec`: a value copied from them gives half their wait (§17.1).
+- Each backoff after a failed connection lasts at most 5 minutes: the wrapper forgets that it marked a host unavailable on the first host list refresh at least 5 minutes after its last failure. After `max_retries` failures in a row the host is retried only then. A host the topology monitor reports as down is backed off the same way: the first refresh that shows the monitor's mark counts as a failure, and once the backoff ends the host is retried even if the monitor still reports it down. A mark any connection in the process set in the last 5 minutes, including available after a successful connection, takes precedence over the monitor's.
+- A successful connection to the host resets `n` to 0.
+- The backoff of each host is shared by every connection in the process with the same `host_availability_strategy_*` settings. A failure reported while the host is still backing off isn't counted again, so many connections failing against the same host at once count as one failure, and a successful connection on any of them resets the backoff for all. Connections with different settings keep separate backoffs, but still see each other's marks.
+- The parameters have no effect unless `default_host_availability_strategy` is `exponential_backoff` (an invalid value is still rejected at setup).
 
 ---
 
@@ -1639,6 +1663,7 @@ All under `AwsAdvancedRubyDriverWrapper::Errors`, subclasses of `AwsError`:
 | IAM token generated for the wrong host/region                                                                                                                                                                | Connecting through IP, own domain, or global endpoint                                                                                                        | `iam_host` (+ `iam_region`); `initial_connection` on the global endpoint                                                                                                |
 | New connections fail hours after deploy while existing ones keep working. `iam`: the database rejects the token (`PAM authentication failed` / MySQL `Access denied`; under Active Record usually `ActiveRecord::DatabaseConnectionError` with the username/password message). `secrets_manager`: the secret fetch raises an AWS SDK error such as `ExpiredTokenException` | Temporary AWS credentials in environment variables expired. Tokens are still signed with them locally, so the database rejects them; a cached secret keeps working until it's dropped (20 minutes after the last successful fetch), then the fetch fails | Use a refreshing source (instance profile, task role, assume role in config) (§6.4) |
 | 1.1.0+ `Unsupported host selection strategy: '<name>'. Registered strategies: ...` | A misspelled strategy name, or a custom selector not registered before the connection was opened | Use `random` (or, from `[Unreleased]`, `round_robin`), fix the spelling, or register the selector at boot (§7) |
+| `[Unreleased]` `default_host_availability_strategy must be 'exponential_backoff' or not set, got: <value>` / `host_availability_strategy_max_retries must be a positive integer, got: <value>` / `host_availability_strategy_initial_backoff_time_sec must be a positive number, got: <value>` (`ArgumentError`) | A JDBC spelling such as `exponentialBackoff`, or a value of 0 or below. A value of the wrong type, such as `2.5` or `"abc"` for `host_availability_strategy_max_retries`, raises `TypeError` (`<name>: expected Integer, got Float`) instead | Use `exponential_backoff` and positive values (§7.1) |
 | `[Unreleased]` `round_robin_host_weight_pairs must be a comma-separated list of <host>:<weight> pairs, where each weight is an integer greater than or equal to 1, got: <value>` / `round_robin_default_weight must be an integer greater than or equal to 1, got: <value>` (`ArgumentError`) | A malformed pair (missing host, colon, or weight; spaces around the weight) or a weight below 1 | Fix the value, e.g. `instance-1:1,instance-2:4`, keyed by instance identifier (§7) |
 | 1.1.0+ `SamlAuthError` from `federated_auth` / `okta` | Missing parameter, IdP sign-in rejected or unreachable, Okta MFA required, or STS refused the role | See §5.9; check `idp_endpoint` (host only), credentials, `iam_role_arn` / `iam_idp_arn` |
 | 1.1.0+ `<value> is not a valid telemetry_traces_backend` (or `telemetry_metrics_backend`) | `enable_telemetry: true` without both backends set | Set both to `otlp` or `none` (§6.5) |
@@ -1832,6 +1857,9 @@ Users coming from the AWS Advanced JDBC Wrapper often paste its names. Translate
 | `failoverReaderHostSelectorStrategy`                                                            | `failover_reader_host_selector_strategy` | Before `[Unreleased]`, only `random` is built in; from `[Unreleased]`, `roundRobin` is `round_robin` (§7). |
 | `roundRobinHostWeightPairs`, `roundRobinDefaultWeight` | `round_robin_host_weight_pairs`, `round_robin_default_weight` `[Unreleased]` | Same format, keyed by instance identifier (§7). |
 | `enableConnectFailover`                                                                         | `enable_connect_failover`                |                                                                                                                                                                         |
+| `defaultHostAvailabilityStrategy` | `default_host_availability_strategy` `[Unreleased]` | The value `exponentialBackoff` is `exponential_backoff` (§7.1). |
+| `hostAvailabilityStrategyMaxRetries` | `host_availability_strategy_max_retries` `[Unreleased]` | Same meaning (§7.1). |
+| `hostAvailabilityStrategyInitialBackoffTime` | `host_availability_strategy_initial_backoff_time_sec` `[Unreleased]` | Seconds in both, but Ruby's first backoff is this value, where JDBC's is twice it: **double** the value to keep the same waits. Defaults: JDBC `30`, Ruby `60` (§7.1). |
 | `failoverHomeRegion`                                                                            | `failover_home_region`                   |                                                                                                                                                                         |
 | `activeHomeFailoverMode`                                                                        | `in_home_failover_mode`                  |                                                                                                                                                                         |
 | `inactiveHomeFailoverMode`                                                                      | `out_of_home_failover_mode`              |                                                                                                                                                                         |

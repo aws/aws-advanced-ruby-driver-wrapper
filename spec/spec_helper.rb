@@ -72,4 +72,8 @@ RSpec.configure do |config|
   config.warnings = true
 
   config.default_formatter = 'doc' if config.files_to_run.one?
+
+  # Host availability marks and strategies are shared by every connection in the process, so they would otherwise
+  # carry over from one example to the next.
+  config.before { AwsAdvancedRubyDriverWrapper::Services::HostService.clear_availability_caches }
 end
