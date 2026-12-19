@@ -19,12 +19,14 @@ require_relative '../errors'
 require_relative '../host/random_host_selector'
 require_relative '../host/host_availability_strategy_factory'
 require_relative '../utils/storage/expiration_cache'
+require_relative '../host/round_robin_host_selector'
 
 module AwsAdvancedRubyDriverWrapper
   module Services
     class HostService
       DEFAULT_HOST_SELECTORS = {
-        Host::RandomHostSelector::STRATEGY_NAME => Host::RandomHostSelector.new
+        Host::RandomHostSelector::STRATEGY_NAME => Host::RandomHostSelector.new,
+        Host::RoundRobinHostSelector::STRATEGY_NAME => Host::RoundRobinHostSelector.new
       }.freeze
 
       attr_accessor :host_list_provider
@@ -65,7 +67,8 @@ module AwsAdvancedRubyDriverWrapper
         # selector registered as 'LeastLag' is found when a connection names 'leastlag'.
         #
         # @param name [String] strategy name
-        # @param selector [#select_host] any object responding to select_host(hosts, role, props)
+        # @param selector [#select_host] any object responding to select_host(hosts, role, props). +props+ is the
+        #   connection's wrapper properties, keyed by Symbol; it is shared with the connection, so treat it as read-only.
         def register_host_selector(name, selector)
           normalized = normalize_strategy(name)
           raise Errors::AwsError, "Cannot override default host selection strategy: '#{name}'" if DEFAULT_HOST_SELECTORS.key?(normalized)
@@ -114,13 +117,14 @@ module AwsAdvancedRubyDriverWrapper
       # @param hosts [Array<Host::HostInfo>]
       # @param role [Symbol, nil]
       # @param strategy [String]
-      # @param props [Hash, nil]
+      # @param props [Hash, nil] the properties handed to the selector, defaulting to the connection's wrapper
+      #   properties so that strategy settings such as round robin weights apply.
       # @return [Host::HostInfo]
       def select_host(hosts, role, strategy, props = nil)
         selector = self.class.host_selector(strategy)
         raise self.class.unsupported_strategy_error(strategy) if selector.nil?
 
-        selector.select_host(hosts, role, props)
+        selector.select_host(hosts, role, props || @service_container.connection_service&.wrapper_props)
       end
 
       # @return [Array<Host::HostInfo>] all hosts in the topology, including blocked/unavailable

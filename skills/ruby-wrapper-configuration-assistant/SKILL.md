@@ -107,7 +107,7 @@ When delivering a final configuration:
 ### 1.5 Posture
 
 - **Mild push-back:** if the user asks for a configuration that will misbehave (e.g., `failover` behind an RDS Proxy, `failover` on an Aurora Global Database instead of `gdb_failover`, `bg` on an RDS Multi-AZ DB cluster), name the issue, recommend the correct path, and ask if they have a constraint forcing their choice. If they confirm, comply but document the risk.
-- **Honest about limits:** the wrapper has no read/write splitting plugin, no enhanced failure monitoring plugin, no internal connection pool, no configuration presets, and only one built-in host selection strategy (`random`). If a user asks for one of these, say so and offer the Ruby-native alternative (§13, §17). Some are left out **by design** - say so, with the reason in §17, so users don't wait for them. For the rest, never promise or imply they will be added. Anything not in this document → say so and point at the official docs (`https://aws.github.io/aws-advanced-wrapper-docs/ruby/overview`).
+- **Honest about limits:** the wrapper has no read/write splitting plugin, no enhanced failure monitoring plugin, no internal connection pool, and no configuration presets. If a user asks for one of these, say so and offer the Ruby-native alternative (§13, §17). Some are left out **by design** - say so, with the reason in §17, so users don't wait for them. For the rest, never promise or imply they will be added. Anything not in this document → say so and point at the official docs (`https://aws.github.io/aws-advanced-wrapper-docs/ruby/overview`).
 - **Flag risky configurations:**
   - Setting `failover_timeout_sec` very high (requests stall during an outage).
   - IAM, Secrets Manager, or (1.1.0+) AD FS / Okta (`federated_auth` / `okta`) without TLS certificate verification (`sslmode: verify-full` / `ssl_mode: verify_identity`).
@@ -404,7 +404,7 @@ production:
   failover_mode: strict_reader
 ```
 
-`strict_reader` keeps this connection on a reader through failover, so a promotion never drags it onto the primary. The reader endpoint (and `initial_connection`'s `random` host selection) spreads connections across replicas - the only balancing available.
+`strict_reader` keeps this connection on a reader through failover, so a promotion never drags it onto the primary. The reader endpoint (and `initial_connection`'s host selection, `random` by default) spreads connections across replicas - the only balancing available.
 
 ### 3.7 Reads on replicas through Active Record roles
 
@@ -1210,11 +1210,30 @@ The wrapper can record traces and metrics through the OpenTelemetry API. It's of
 
 Used by `initial_connection_host_selector_strategy` and `failover_reader_host_selector_strategy`.
 
-| Strategy | Behavior                                                                                                                  |
-|----------|---------------------------------------------------------------------------------------------------------------------------|
-| `random` | Picks uniformly at random among available hosts matching the requested role. **Default, and the only built-in strategy.** |
+| Strategy | Behavior |
+|---|---|
+| `random` | Picks uniformly at random among available hosts matching the requested role. **Default.** Before `[Unreleased]`, the only built-in strategy. |
+| `round_robin` `[Unreleased]` | Takes turns across the available hosts matching the requested role, in order of host name. Optionally weighted (below). |
 
-There is no `roundRobin`, `leastConnections`, `weightedRandom`, `fastestResponse`, or `highestWeight` in this wrapper. To use another policy, register a selector at boot:
+**`round_robin` parameters** `[Unreleased]` (wrapper-wide, all optional):
+
+| Name | Type | Default | Description |
+|---|---|---|---|
+| `round_robin_host_weight_pairs` | String | none | Comma-separated `<instance-id>:<weight>` pairs, keyed by the instance identifier (`instance-1`, not its full hostname). A host with weight N is selected N times in a row per cycle, so `instance-1:1,instance-2:4` sends four connections to `instance-2` for every one to `instance-1`. Each weight must be an integer of 1 or more. |
+| `round_robin_default_weight` | Integer | `1` | Weight of any host not named in `round_robin_host_weight_pairs`, for example an instance added after the weights were set. Must be an integer of 1 or more. |
+
+```yaml
+  initial_connection_host_selector_strategy: round_robin
+  round_robin_host_weight_pairs: "instance-1:1,instance-2:4"
+```
+
+How `round_robin` behaves:
+- The position in the cycle is shared by every connection in the process to the same cluster (hosts are matched by hostname), and is forgotten after 10 minutes without a selection. It isn't shared between processes, so each Puma or job worker runs its own cycle.
+- Give every connection to a cluster the same weight settings. A selection with different weights than the previous one restarts the shared cycle, so two `database.yml` entries for one cluster with different weights can keep selecting the same host. An entry that leaves a weight parameter unset keeps the value already in use.
+- An invalid weight is rejected at connection setup with an `ArgumentError`: `round_robin_host_weight_pairs must be a comma-separated list of <host>:<weight> pairs, where each weight is an integer greater than or equal to 1, got: <value>` or `round_robin_default_weight must be an integer greater than or equal to 1, got: <value>`. A non-integer `round_robin_default_weight` such as `"1.5"` raises `TypeError` (`round_robin_default_weight: expected Integer, got String`).
+- It only decides which host a new connection is opened to (initial connection and reader failover). Queries on an open connection are never rebalanced.
+
+There is no `leastConnections`, `weightedRandom`, `fastestResponse`, or `highestWeight` in this wrapper (nor, before `[Unreleased]`, `roundRobin`). To use another policy, register a selector at boot:
 
 ```ruby
 class LeastLagHostSelector
@@ -1232,7 +1251,7 @@ AwsAdvancedRubyDriverWrapper::Services::HostService.register_host_selector('leas
   failover_reader_host_selector_strategy: least_lag
 ```
 
-Constraints: a selector is shared process-wide, so `select_host` must be thread-safe; `random` can't be overridden; the selector must filter out unavailable hosts itself.
+Constraints: a selector is shared process-wide, so `select_host` must be thread-safe; built-in names (`random`, and from `[Unreleased]` `round_robin`) can't be overridden; the selector must filter out unavailable hosts itself. From `[Unreleased]`, `props` is the connection's wrapper parameters (Symbol keys; treat it as read-only); before, it was `nil`.
 
 **Strategy names and case.** Before 1.1.0 (known issue in 1.0.1): the configured name is lowercased before lookup while registered names are matched exactly, so a selector registered with uppercase letters is never found - register names in lowercase. From 1.1.0, names are case-insensitive and surrounding whitespace is ignored.
 
@@ -1242,7 +1261,7 @@ Constraints: a selector is shared process-wide, so `select_host` must be thread-
 
 From 1.1.0, connection setup rejects it (when `failover`, `gdb_failover`, or `initial_connection` is enabled): `Unsupported host selection strategy: '<name>'. Registered strategies: <names>. Register a custom strategy with AwsAdvancedRubyDriverWrapper::Services::HostService.register_host_selector before opening a connection that uses it.` A selector that raises while selecting is logged as a warning and treated as finding no host.
 
-On any version, when reviewing a config check that every strategy name is `random` or a selector the app registers at boot, before any connection is opened.
+On any version, when reviewing a config check that every strategy name is `random` (or, from `[Unreleased]`, `round_robin`) or a selector the app registers at boot, before any connection is opened. Note that `round_robin_*` parameters have no effect unless a strategy property names `round_robin` (an invalid value is still rejected at setup).
 
 ### 7.1 Host availability strategy `[Unreleased]`
 
@@ -1643,8 +1662,9 @@ All under `AwsAdvancedRubyDriverWrapper::Errors`, subclasses of `AwsError`:
 | IAM auth fails on MySQL                                                                                                                                                                                      | Missing `enable_cleartext_plugin: true` (or no TLS)                                                                                                          | Add it with `ssl_mode: verify_identity` + `sslca`                                                                                                                       |
 | IAM token generated for the wrong host/region                                                                                                                                                                | Connecting through IP, own domain, or global endpoint                                                                                                        | `iam_host` (+ `iam_region`); `initial_connection` on the global endpoint                                                                                                |
 | New connections fail hours after deploy while existing ones keep working. `iam`: the database rejects the token (`PAM authentication failed` / MySQL `Access denied`; under Active Record usually `ActiveRecord::DatabaseConnectionError` with the username/password message). `secrets_manager`: the secret fetch raises an AWS SDK error such as `ExpiredTokenException` | Temporary AWS credentials in environment variables expired. Tokens are still signed with them locally, so the database rejects them; a cached secret keeps working until it's dropped (20 minutes after the last successful fetch), then the fetch fails | Use a refreshing source (instance profile, task role, assume role in config) (§6.4) |
-| 1.1.0+ `Unsupported host selection strategy: '<name>'. Registered strategies: ...` | A misspelled strategy name, or a custom selector not registered before the connection was opened | Use `random`, fix the spelling, or register the selector at boot (§7) |
+| 1.1.0+ `Unsupported host selection strategy: '<name>'. Registered strategies: ...` | A misspelled strategy name, or a custom selector not registered before the connection was opened | Use `random` (or, from `[Unreleased]`, `round_robin`), fix the spelling, or register the selector at boot (§7) |
 | `[Unreleased]` `default_host_availability_strategy must be 'exponential_backoff' or not set, got: <value>` / `host_availability_strategy_max_retries must be a positive integer, got: <value>` / `host_availability_strategy_initial_backoff_time_sec must be a positive number, got: <value>` (`ArgumentError`) | A JDBC spelling such as `exponentialBackoff`, or a value of 0 or below. A value of the wrong type, such as `2.5` or `"abc"` for `host_availability_strategy_max_retries`, raises `TypeError` (`<name>: expected Integer, got Float`) instead | Use `exponential_backoff` and positive values (§7.1) |
+| `[Unreleased]` `round_robin_host_weight_pairs must be a comma-separated list of <host>:<weight> pairs, where each weight is an integer greater than or equal to 1, got: <value>` / `round_robin_default_weight must be an integer greater than or equal to 1, got: <value>` (`ArgumentError`) | A malformed pair (missing host, colon, or weight; spaces around the weight) or a weight below 1 | Fix the value, e.g. `instance-1:1,instance-2:4`, keyed by instance identifier (§7) |
 | 1.1.0+ `SamlAuthError` from `federated_auth` / `okta` | Missing parameter, IdP sign-in rejected or unreachable, Okta MFA required, or STS refused the role | See §5.9; check `idp_endpoint` (host only), credentials, `iam_role_arn` / `iam_idp_arn` |
 | 1.1.0+ `<value> is not a valid telemetry_traces_backend` (or `telemetry_metrics_backend`) | `enable_telemetry: true` without both backends set | Set both to `otlp` or `none` (§6.5) |
 | 1.1.0+ `The kms_encryption plugin does not support the trilogy driver` | `kms_encryption` with `aws_trilogy` / `WrapperTrilogyClient` | Use `mysql2` for connections that need encryption |
@@ -1700,7 +1720,8 @@ Flag these whenever they appear in user configs:
 | Estimating database connections as "processes × pool size" | Active Record opens pool connections lazily, so a process never uses more than the threads that touch the database at once - a pool larger than the thread count is never filled | Peak per process per role = min(threads using the database, pool). Sum that over every process (web and job workers), per role, and compare each role's total with its instance's connection limit (§13.1) |
 | Asking for an internal connection pool | Not a wrapper feature in Ruby | Active Record's pool; with direct connections, the app owns pooling |
 | Asking for EFM / host health probing | No such plugin in Ruby | Driver socket/statement timeouts, `topology_monitoring_*` timeouts for monitor connections; failover reacts when a call fails. From 1.1.0, a `mysql2` `read_timeout` also starts failover, so set it above the slowest legitimate query |
-| Host selection strategy other than `random` without registering it (or a misspelled name) | Only `random` is built in. Before 1.1.0 (known issue in 1.0.1) an unknown name fails silently - no connection spreading, and reader failover never selects a reader; from 1.1.0 it raises `Unsupported host selection strategy` at connection setup (§7) | Use `random`, or register a custom selector at boot (§7) |
+| Host selection strategy other than the built-in ones without registering it (or a misspelled name) | Only `random` is built in (from `[Unreleased]`, also `round_robin`). Before 1.1.0 (known issue in 1.0.1) an unknown name fails silently - no connection spreading, and reader failover never selects a reader; from 1.1.0 it raises `Unsupported host selection strategy` at connection setup (§7) | Use `random` (or, from `[Unreleased]`, `round_robin`), or register a custom selector at boot (§7) |
+| Different `round_robin_host_weight_pairs` / `round_robin_default_weight` on entries for the same cluster `[Unreleased]` | The cycle is shared per cluster and restarts whenever the weights change, so hosts can be starved | Use the same weight settings on every entry for the cluster (§7) |
 | Two auth plugins (`iam`, `secrets_manager`, and 1.1.0+ `federated_auth` / `okta`) | `PluginConflictError` | Pick one |
 | 1.1.0+ `prepared_statements: true` with `aws_trilogy`, or `kms_encryption` with `trilogy` | Neither is supported by the trilogy driver; both raise at setup | Drop `prepared_statements`, or use `mysql2` for encrypted columns |
 | 1.1.0+ `enable_telemetry: true` alone | Both backends must be set, so setup raises | `telemetry_traces_backend` and `telemetry_metrics_backend` (`otlp` or `none`) |
@@ -1801,7 +1822,7 @@ When a user asks for one of these, say it isn't available and offer the alternat
 | Internal connection pool                                                             | Not available, **by design**: it would conflict with Active Record's own pool                                                                                                                                                      | Active Record's pool; with direct connections, the app owns pooling                                                                                                                                                     |
 | Enhanced failure monitoring (host health probes)                                     | Not available, **by design**: it requires closing a stalled connection from another thread, which can't be done reliably and safely in Ruby. Driver timeouts and TCP keepalive settings catch most if not all of the same failures | Driver timeouts and keepalives (pg: `connect_timeout`, `keepalives_idle` / `keepalives_interval` / `keepalives_count`; mysql2: `connect_timeout`, `read_timeout`, `write_timeout`); `failover` reacts when a call fails. Before 1.1.0, a `mysql2` `read_timeout` doesn't start failover; from 1.1.0 it does, so set it above the slowest legitimate query (§5.1) |
 | Configuration presets / profiles                                                     | Not available                                                                                                                                                                                                                      | The recipes in §3                                                                                                                                                                                                       |
-| Host selection strategies other than `random`                                        | Not built in                                                                                                                                                                                                                       | Register a custom selector (§7)                                                                                                                                                                                         |
+| Host selection strategies other than `random` (and, from `[Unreleased]`, `round_robin`) | Not built in | Register a custom selector (§7) |
 | Federated / SAML / Okta authentication | Before 1.1.0: not available. From 1.1.0: `federated_auth` (AD FS) and `okta` (§5.9); other SAML providers are not available | Before 1.1.0: `iam` or `secrets_manager` |
 | Aurora Limitless plugin                                                              | Not available                                                                                                                                                                                                                      | -                                                                                                                                                                                                                       |
 | Query caching, query logging, execution-time plugins | Not available | Active Record instrumentation / your APM |
@@ -1833,7 +1854,8 @@ Users coming from the AWS Advanced JDBC Wrapper often paste its names. Translate
 | `failoverMode`                                                                                  | `failover_mode`                          | Values use underscores (`strict_writer`); hyphenated spellings are also accepted.                                                                                       |
 | `failoverTimeoutMs`                                                                             | `failover_timeout_sec`                   | **Divide by 1000** - Ruby time parameters are seconds.                                                                                                                  |
 | `clusterTopologyRefreshRateMs`                                                                  | `cluster_topology_refresh_rate_sec`      | Divide by 1000.                                                                                                                                                         |
-| `failoverReaderHostSelectorStrategy`                                                            | `failover_reader_host_selector_strategy` | Only `random` is built in (§7).                                                                                                                                         |
+| `failoverReaderHostSelectorStrategy`                                                            | `failover_reader_host_selector_strategy` | Before `[Unreleased]`, only `random` is built in; from `[Unreleased]`, `roundRobin` is `round_robin` (§7). |
+| `roundRobinHostWeightPairs`, `roundRobinDefaultWeight` | `round_robin_host_weight_pairs`, `round_robin_default_weight` `[Unreleased]` | Same format, keyed by instance identifier (§7). |
 | `enableConnectFailover`                                                                         | `enable_connect_failover`                |                                                                                                                                                                         |
 | `defaultHostAvailabilityStrategy` | `default_host_availability_strategy` `[Unreleased]` | The value `exponentialBackoff` is `exponential_backoff` (§7.1). |
 | `hostAvailabilityStrategyMaxRetries` | `host_availability_strategy_max_retries` `[Unreleased]` | Same meaning (§7.1). |

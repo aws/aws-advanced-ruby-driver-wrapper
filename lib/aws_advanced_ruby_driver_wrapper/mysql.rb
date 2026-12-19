@@ -26,15 +26,23 @@ require_relative 'errors'
 
 module AwsAdvancedRubyDriverWrapper
   class WrapperMysql2Client
-    def self.new(**)
+    # Mysql2::Client.new takes its options as a single hash, with string or symbol keys, so this does
+    # too, and keyword arguments as well. When both are given, a keyword wins over the same option in
+    # the hash.
+    def self.new(options = {}, **)
       instance = allocate
-      instance.send(:initialize, **)
+      instance.send(:initialize, options, **)
       instance
     end
 
-    def initialize(**)
+    def initialize(options = {}, **kwargs)
       ensure_mysql2!
-      config = Utils::ConnectionConfigParser.parse(:mysql2, **)
+      raise ArgumentError, "WrapperMysql2Client options must be a Hash, got #{options.class}" unless options.is_a?(Hash)
+
+      # Both sides are symbolized before they are merged, so a keyword wins over the same option in
+      # the hash whichever kind of key either one uses.
+      config = Utils::ConnectionConfigParser.parse(:mysql2, **options.transform_keys(&:to_sym),
+                                                   **kwargs.transform_keys(&:to_sym))
       telemetry_factory = Utils::Telemetry::TelemetryFactory.new(config.wrapper_props)
       telemetry_factory.in_context("#{self.class.name}.new", Utils::Telemetry::TraceLevel::TOP_LEVEL, record_result: true) do
         @service_container = Services::ServiceUtility.create_standard_container(config, telemetry_factory:)
