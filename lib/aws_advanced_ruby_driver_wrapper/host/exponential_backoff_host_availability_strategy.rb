@@ -137,7 +137,8 @@ module AwsAdvancedRubyDriverWrapper
       # Requires @mutex.
       def within_backoff_period?
         doublings = [@unavailable_count - 1, 0].max
-        monotonic_now <= @last_changed + ((2**doublings) * @initial_backoff_time_sec)
+        # A Float power, so that a huge max_retries overflows to Infinity rather than to an out-of-range Integer.
+        monotonic_now <= @last_changed + ((2.0**doublings) * @initial_backoff_time_sec)
       end
 
       def monotonic_now

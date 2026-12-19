@@ -6,7 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 ## [Unreleased]
 
 ### :magic_wand: Added
-- The `exponential_backoff` host availability strategy, which lets the wrapper retry a host it marked unavailable, for example after a failed connection during failover, once a backoff period ends, instead of skipping the host until it is marked available again. Set `default_host_availability_strategy: exponential_backoff` to use it. The first backoff period is `host_availability_strategy_initial_backoff_time_sec` (default `60`), and it doubles each time a retry fails, up to 5 minutes, and resets once the host is marked available. After `host_availability_strategy_max_retries` (default `5`) failures in a row, the host is no longer retried after a backoff period, but only once the wrapper forgets that it was marked unavailable, on the first host list refresh at least 5 minutes after its last failure. The backoff of each host is shared by every connection in the process with the same settings, and a failure reported while the host is still backing off is not counted again, so connections that fail against the same host at the same time count as one failure. An invalid value raises an `ArgumentError` (or a `TypeError` for a value of the wrong type) when the connection is set up ([PR #288](https://github.com/aws/aws-advanced-ruby-driver-wrapper/pull/288)).
+- The `exponential_backoff` host availability strategy (`default_host_availability_strategy: exponential_backoff`), which retries a host marked unavailable once a backoff period ends. The first period is `host_availability_strategy_initial_backoff_time_sec` (default `60`), and it doubles with each failed retry, up to 5 minutes. After `host_availability_strategy_max_retries` (default `5`) failures in a row, the host is only retried once its mark expires. A successful connection resets the backoff. The backoff is shared by every connection in the process with the same settings ([PR #288](https://github.com/aws/aws-advanced-ruby-driver-wrapper/pull/288)).
+
+### :crab: Changed
+- A host marked unavailable is now skipped by every connection in the process, not only the one that marked it, and the mark expires 5 minutes after it was last set ([PR #288](https://github.com/aws/aws-advanced-ruby-driver-wrapper/pull/288)).
 
 ## [1.2.0] - 2026-12-15
 

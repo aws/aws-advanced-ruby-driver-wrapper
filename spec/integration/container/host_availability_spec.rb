@@ -42,7 +42,9 @@ RSpec.describe 'HostAvailability', :integration,
   let(:proxy_info) { env.proxy_database_info }
 
   # Each failed candidate is followed by a sleep of the retry interval, so a connection that tries an instance
-  # takes at least this long, and one that skips every instance takes much less.
+  # takes at least this much longer than one that skips every instance. Both also wait for a topology refresh after
+  # falling back to the endpoint, which can take a few seconds while the instances are cut off, so connection times
+  # are only compared with each other.
   let(:retry_interval_sec) { 3.0 }
 
   let(:availability_props) do
@@ -93,6 +95,34 @@ RSpec.describe 'HostAvailability', :integration,
     expect(discovered).to be(true), 'The proxied topology was not discovered before connectivity was cut'
   end
 
+  # Whether the proxied reader cluster endpoint serves a reader, retrying for a while. The fallback connections
+  # verify the reader role, so they can't succeed while a transient reader endpoint cutover points it at the writer.
+  def reader_endpoint_serving_reader?(timeout_secs: 30, delay_secs: 0.5)
+    deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + timeout_secs
+    loop do
+      conn = nil
+      begin
+        conn = Integration::DriverHelper.native_connect(drv, **proxied_reader_cluster_config)
+        return true if Integration::RdsTestUtility.query_host_role(conn, env.engine) == :reader
+      rescue StandardError
+        # The endpoint is momentarily unreachable; retry until the deadline.
+      ensure
+        Integration::DriverHelper.close(drv, conn) if conn
+      end
+      break if Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
+
+      sleep(delay_secs)
+    end
+    false
+  end
+
+  def skip_unless_reader_endpoint_serves_reader
+    return if reader_endpoint_serving_reader?
+
+    skip 'The proxied reader cluster endpoint is not serving a reader (transient reader endpoint cutover), so the ' \
+         'fallback connections have no reader to verify against'
+  end
+
   def timed_connect(connection_props)
     started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
     conn = Integration::DriverHelper.wrapper_connect(drv, **proxied_reader_cluster_config, **connection_props)
@@ -102,6 +132,7 @@ RSpec.describe 'HostAvailability', :integration,
   it 'skips the instances another connection found unreachable' do
     connections = []
     warm_proxied_topology(availability_props)
+    skip_unless_reader_endpoint_serves_reader
     Integration::ProxyHelper.disable_instance_connectivity
 
     # The first connection tries the instances, marks each one unavailable, and falls back to the endpoint.
@@ -115,7 +146,8 @@ RSpec.describe 'HostAvailability', :integration,
     second, second_elapsed = timed_connect(availability_props)
     connections << second
     expect(connected_host(second)).to eq(proxy_info.cluster_read_only_endpoint)
-    expect(second_elapsed).to be < retry_interval_sec
+    # Half the retry interval leaves room for jitter in connect times.
+    expect(second_elapsed).to be < first_elapsed - (retry_interval_sec / 2)
     expect(instance_availabilities(second).values).to include(:unavailable)
   ensure
     Integration::ProxyHelper.enable_all_connectivity
@@ -133,6 +165,7 @@ RSpec.describe 'HostAvailability', :integration,
       props::HOST_AVAILABILITY_STRATEGY_INITIAL_BACKOFF_TIME_SEC.name => 10.0
     )
     warm_proxied_topology(backoff_props)
+    skip_unless_reader_endpoint_serves_reader
     Integration::ProxyHelper.disable_instance_connectivity
 
     first, = timed_connect(backoff_props)

@@ -33,10 +33,6 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Services::HostService do
 
   before { allow(dialect_service).to receive(:with_query_timeout) { |_conn, **_opts, &block| block.call } }
 
-  # Availability marks and strategies are shared by every HostService in the process.
-  before { described_class.clear_availability_caches }
-  after { described_class.clear_availability_caches }
-
   let(:wrapper_props) { {} }
   let(:connection_service) { instance_double('ConnectionService', wrapper_props: wrapper_props) }
 

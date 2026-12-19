@@ -44,16 +44,37 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Host::ExponentialBackoffHostAvailab
       expect(strategy.host_availability(available)).to eq(available)
     end
 
-    it 'reports an unavailable host as unavailable before the backoff period ends' do
+    it 'reports an unavailable host as unavailable before the first backoff period ends' do
       s = strategy(initial_backoff_time_sec: 3)
-      clock_at(2.5)
+      s.host_availability = unavailable
+      clock_at(2.9)
       expect(s.host_availability(unavailable)).to eq(unavailable)
     end
 
-    it 'reports an unavailable host as available after the backoff period ends' do
+    it 'reports an unavailable host as available after the first backoff period ends' do
       s = strategy(initial_backoff_time_sec: 3)
+      s.host_availability = unavailable
       clock_at(3.001)
       expect(s.host_availability(unavailable)).to eq(available)
+    end
+
+    it 'uses the first backoff period, from when it was created or reset, before any failure is counted' do
+      s = strategy(initial_backoff_time_sec: 3)
+      clock_at(2.9)
+      expect(s.host_availability(unavailable)).to eq(unavailable)
+      clock_at(3.001)
+      expect(s.host_availability(unavailable)).to eq(available)
+    end
+
+    it 'does not overflow with a huge number of failures in a row' do
+      s = strategy(max_retries: 5000, initial_backoff_time_sec: 3)
+      4999.times do |i|
+        clock_at(i * 301.0)
+        s.observe_availability(available)
+        s.host_availability = unavailable
+      end
+
+      expect { expect(s.host_availability(unavailable)).to eq(unavailable) }.not_to output.to_stderr
     end
 
     it 'doubles the backoff period each time a retry fails' do
