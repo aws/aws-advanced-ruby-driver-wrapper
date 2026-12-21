@@ -49,6 +49,7 @@ module AwsAdvancedRubyDriverWrapper
 
   module Plugins
     autoload :ConnectTimePlugin, 'aws_advanced_ruby_driver_wrapper/plugins/connect_time_plugin'
+    autoload :ExecuteTimePlugin, 'aws_advanced_ruby_driver_wrapper/plugins/execute_time_plugin'
 
     module Encryption
       autoload :EncryptionConfig, 'aws_advanced_ruby_driver_wrapper/plugins/kms_encryption/encryption_config'

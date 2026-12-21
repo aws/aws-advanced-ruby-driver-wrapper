@@ -43,6 +43,7 @@ The plugin-based design ensures applications only load the functionality they ne
 | Connection Lifetime            | Replaces or closes a connection once it has been open for `connection_lifetime_sec`, checked before the next call that reaches the database.                                                                                           |
 | Connect Time                   | Logs how long each connection takes to open and keeps a running total for the process.                                                                                                                                                 |
 | Developer                      | For testing only: raises an exception you choose on the next connection attempt or call, so you can check how your application handles errors that are hard to produce on demand, such as network outages.                             |
+| Execute Time                   | Measures how long each call takes to run through the plugins listed after it and adds it to a process-wide total, read with `Plugins::ExecuteTimePlugin.total_execute_time_ns` (nanoseconds) and cleared with `.reset_execute_time`. Calls that raise are not counted, and a call run inside another call is counted once. |
 
 > [!IMPORTANT]
 > **`iam` and `secrets_manager` are mutually exclusive.** Only one authentication plugin may be active at a time. Configuring both will raise a `PluginConflictError` at connection initialization.

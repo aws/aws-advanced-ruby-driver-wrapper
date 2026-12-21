@@ -616,6 +616,31 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Services::PluginManager do
         .to eq([strategy_plugin, failover_plugin, connect_time_plugin])
     end
 
+    it 'loads the execute_time plugin for the execute_time code' do
+      container = service_container_with_wrapper_props(wrapper_plugins: 'execute_time')
+      manager = described_class.new(container)
+
+      expect(manager.plugin_in_use?(AwsAdvancedRubyDriverWrapper::Plugins::ExecuteTimePlugin)).to be true
+    end
+
+    # Where execute_time is listed decides which plugins' work its time includes.
+    it 'places the execute_time plugin right after the plugin listed before it' do
+      execute_time_plugin = AwsAdvancedRubyDriverWrapper::Plugins::ExecuteTimePlugin
+      failover_plugin = AwsAdvancedRubyDriverWrapper::Plugins::FailoverPlugin
+      strategy_plugin = AwsAdvancedRubyDriverWrapper::Plugins::InitialConnectionStrategyPlugin
+
+      plugin_classes = lambda do |codes|
+        described_class.new(service_container_with_wrapper_props(wrapper_plugins: codes)).instance_variable_get(:@plugins).map(&:class)
+      end
+
+      expect(plugin_classes.call('execute_time,initial_connection,failover').first(3))
+        .to eq([execute_time_plugin, strategy_plugin, failover_plugin])
+      expect(plugin_classes.call('initial_connection,execute_time,failover').first(3))
+        .to eq([strategy_plugin, execute_time_plugin, failover_plugin])
+      expect(plugin_classes.call('initial_connection,failover,execute_time').first(3))
+        .to eq([strategy_plugin, failover_plugin, execute_time_plugin])
+    end
+
     describe 'plugins with a weight relative to the prior plugin' do
       let(:dev_plugin) { AwsAdvancedRubyDriverWrapper::Plugins::Dev::DeveloperPlugin }
       let(:failover_plugin) { AwsAdvancedRubyDriverWrapper::Plugins::FailoverPlugin }
