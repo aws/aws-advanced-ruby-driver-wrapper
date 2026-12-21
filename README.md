@@ -41,6 +41,7 @@ The plugin-based design ensures applications only load the functionality they ne
 | Federated Auth                 | Authenticates using federated identity providers (e.g. ADFS) via AWS IAM to generate short-lived database credentials. See [Federated Auth Plugin](https://aws.github.io/aws-advanced-wrapper-docs/ruby/using-plugins/federated-auth). |
 | Okta                           | Authenticates using Okta as the identity provider to generate short-lived IAM-based database credentials. See [Okta Plugin](https://aws.github.io/aws-advanced-wrapper-docs/ruby/using-plugins/okta-auth).                             |
 | Connection Lifetime            | Replaces or closes a connection once it has been open for `connection_lifetime_sec`, checked before the next call that reaches the database.                                                                                           |
+| Connect Time                   | Logs how long each connection takes to open and keeps a running total for the process, read with `Plugins::ConnectTimePlugin.total_connect_time_ns`, so benchmarks can leave out connection time.                                      |
 | Developer                      | For testing only: raises an exception you choose on the next connection attempt or call, so you can check how your application handles errors that are hard to produce on demand, such as network outages.                             |
 
 > [!IMPORTANT]
