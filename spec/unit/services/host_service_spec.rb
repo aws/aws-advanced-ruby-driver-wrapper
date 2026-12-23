@@ -524,7 +524,8 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Services::HostService do
       other_props = wrapper_props.merge(host_availability_strategy_initial_backoff_time_sec: 200.0)
       other_connection_service = instance_double('ConnectionService', wrapper_props: other_props)
       other_container = instance_double('ServiceContainer', storage_service: storage_service, dialect_service: dialect_service,
-                                                            connection_service: other_connection_service)
+                                                            connection_service: other_connection_service,
+                                                            event_publisher: event_publisher)
       other_service = described_class.new(other_container)
       other_service.host_list_provider = host_list_provider
 
@@ -542,7 +543,8 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Services::HostService do
 
     it 'leaves connections without the strategy unaffected' do
       plain_container = instance_double('ServiceContainer', storage_service: storage_service, dialect_service: dialect_service,
-                                                            connection_service: instance_double('ConnectionService', wrapper_props: {}))
+                                                            connection_service: instance_double('ConnectionService', wrapper_props: {}),
+                                                            event_publisher: event_publisher)
       plain_service = described_class.new(plain_container)
       plain_service.host_list_provider = host_list_provider
       plain_service.refresh_host_list
