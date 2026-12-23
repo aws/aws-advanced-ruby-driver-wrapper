@@ -27,6 +27,8 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Host::WeightedRandomHostSelector do
   let(:random) { instance_double(Random) }
   let(:selector) { described_class.new(random: random) }
 
+  after { AwsAdvancedRubyDriverWrapper::Host::HostWeightPairs.clear_warnings }
+
   def host(index, role: host_role::READER, availability: AwsAdvancedRubyDriverWrapper::Host::HostAvailability::AVAILABLE, weight: 100)
     AwsAdvancedRubyDriverWrapper::Host::HostInfo.new(
       host: "instance-#{index}.cluster-xyz.us-east-1.rds.amazonaws.com", port: 5432, role: role,
@@ -189,6 +191,41 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Host::WeightedRandomHostSelector do
 
     it 'selects with the default random source' do
       expect([reader1, reader2, reader3]).to include(described_class.new.select_host(hosts, host_role::READER, weighted_props))
+    end
+  end
+
+  describe '#warn_unmatched_weights' do
+    let(:logger) { AwsAdvancedRubyDriverWrapper.logger }
+
+    before { allow(logger).to receive(:warn) }
+
+    it 'warns once about configured names that match no instance ID or host name in the topology' do
+      props = { weighted_random_host_weight_pairs: "instance-0:2,#{reader1.host.upcase}:3,instance-9:2" }
+      2.times { selector.warn_unmatched_weights(hosts, props) }
+
+      expect(logger).to have_received(:warn).once.with(
+        /\Aweighted_random_host_weight_pairs .* no effect: instance-9\. Known instance IDs \(host names are also accepted\): instance-0, /
+      )
+    end
+
+    it 'does not warn when every name matches' do
+      selector.warn_unmatched_weights(hosts, weighted_props)
+
+      expect(logger).not_to have_received(:warn)
+    end
+
+    it 'does nothing without weights' do
+      selector.warn_unmatched_weights(hosts, nil)
+      selector.warn_unmatched_weights(hosts, {})
+
+      expect(logger).not_to have_received(:warn)
+    end
+
+    it 'does not warn while selecting, even from only some of the named hosts' do
+      allow(random).to receive(:rand).and_return(0)
+      selector.select_host([reader2], host_role::READER, weighted_props)
+
+      expect(logger).not_to have_received(:warn)
     end
   end
 end

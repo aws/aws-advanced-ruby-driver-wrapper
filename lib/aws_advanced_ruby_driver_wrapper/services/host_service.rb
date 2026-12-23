@@ -126,7 +126,12 @@ module AwsAdvancedRubyDriverWrapper
         selector = self.class.host_selector(strategy)
         raise self.class.unsupported_strategy_error(strategy) if selector.nil?
 
-        selector.select_host(hosts, role, props || @service_container.connection_service&.wrapper_props)
+        props ||= @service_container.connection_service&.wrapper_props
+        selector.select_host(hosts, role, props).tap do
+          # Callers often select from only some of the hosts, such as the readers left to try during failover, so a
+          # selector that checks its configured weights is given the whole topology instead.
+          selector.warn_unmatched_weights(@all_hosts, props) if selector.respond_to?(:warn_unmatched_weights)
+        end
       end
 
       # @return [Array<Host::HostInfo>] all hosts in the topology, including blocked/unavailable

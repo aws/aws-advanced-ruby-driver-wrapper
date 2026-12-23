@@ -47,7 +47,10 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Host::RoundRobinHostSelector do
   let(:default_props) { {} }
   let(:weighted_props) { { round_robin_host_weight_pairs: 'instance-0:1,instance-1:3,instance-2:2,instance-3:1' } }
 
-  after { described_class.clear_cache }
+  after do
+    described_class.clear_cache
+    AwsAdvancedRubyDriverWrapper::Host::HostWeightPairs.clear_warnings
+  end
 
   # @return [Array<String>] the host names selected by +count+ consecutive selections
   def select_hosts(hosts, props, count, role: host_role::READER)
@@ -291,6 +294,40 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Host::RoundRobinHostSelector do
 
       # 300 selections over a cycle of 6 (weights 3, 2, 1) is exactly 50 cycles.
       expect(counts).to eq('host-1' => 150, 'host-2' => 100, 'host-3' => 50)
+    end
+  end
+
+  describe '#warn_unmatched_weights' do
+    let(:logger) { AwsAdvancedRubyDriverWrapper.logger }
+
+    before { allow(logger).to receive(:warn) }
+
+    it 'warns once about configured instance IDs that are not in the topology' do
+      props = { round_robin_host_weight_pairs: 'instance-0:2,INSTANCE-1:3,instance-9:2' }
+      2.times { selector.warn_unmatched_weights(hosts123, props) }
+
+      expect(logger).to have_received(:warn).once.with(
+        /\Around_robin_host_weight_pairs .* no effect: instance-9\. Known instance IDs: instance-0, instance-1, instance-2, instance-3\./
+      )
+    end
+
+    it 'does not match host names' do
+      selector.warn_unmatched_weights(hosts123, { round_robin_host_weight_pairs: 'host-1:2' })
+
+      expect(logger).to have_received(:warn).with(/no effect: host-1\./)
+    end
+
+    it 'does nothing without weights' do
+      selector.warn_unmatched_weights(hosts123, nil)
+      selector.warn_unmatched_weights(hosts123, {})
+
+      expect(logger).not_to have_received(:warn)
+    end
+
+    it 'does not warn while selecting, even from only some of the named hosts' do
+      selector.select_host([reader2], host_role::READER, { round_robin_host_weight_pairs: 'instance-1:2' })
+
+      expect(logger).not_to have_received(:warn)
     end
   end
 end

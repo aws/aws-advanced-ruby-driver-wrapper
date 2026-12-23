@@ -14,6 +14,9 @@
 #  See the License for the specific language governing permissions and
 #  limitations under the License.
 
+require 'concurrent/set'
+require_relative '../logging'
+
 module AwsAdvancedRubyDriverWrapper
   module Host
     # Parses and validates host weights configured as a comma-separated list of `<host>:<weight>` pairs,
@@ -22,6 +25,10 @@ module AwsAdvancedRubyDriverWrapper
       MIN_WEIGHT = 1
       PAIR_PATTERN = %r{\A(?<host>[^:/?#]*):(?<weight>\d*)\z}
       WEIGHT_PATTERN = /\A\d+\z/
+
+      # The [property name, configured value] pairs already warned about by {warn_unmatched}.
+      WARNED_VALUES = Concurrent::Set.new
+      private_constant :WARNED_VALUES
 
       module_function
 
@@ -54,6 +61,36 @@ module AwsAdvancedRubyDriverWrapper
         end
 
         weight
+      end
+
+      # Logs a warning when configured weights name hosts that are not in the cluster topology, since their weights
+      # then have no effect, for example because of a typo. Warns once per property value, so the log isn't repeated
+      # on every selection. Only hosts discovered from the topology carry an instance ID, so until one is present (for
+      # example before the topology is first loaded) nothing is checked, rather than reporting every name.
+      #
+      # @param value [String, nil] the configured property value. nil or an empty string configures no weights.
+      # @param topology [Array<HostInfo>] every host in the cluster, not only the ones a selection is made from.
+      # @param name [String, Symbol] the property name, used in the warning.
+      # @param match_host_names [Boolean] whether configured names may also match host names, not only instance IDs.
+      # @raise [ArgumentError] if +value+ is malformed, as {parse} does.
+      def warn_unmatched(value, topology, name, match_host_names: false)
+        warned_key = [name.to_s, value.to_s]
+        return if value.to_s.empty? || WARNED_VALUES.include?(warned_key) || topology.none?(&:id)
+
+        known = topology.flat_map { |host| [host.id, (host.host if match_host_names)] }.compact.to_set(&:downcase)
+        unmatched = parse(value, name).keys.reject { |host| known.include?(host.downcase) }
+        return if unmatched.empty? || !WARNED_VALUES.add?(warned_key)
+
+        AwsAdvancedRubyDriverWrapper.logger.warn(
+          "#{name} names hosts that are not in the cluster topology, so their weights have no effect: " \
+          "#{unmatched.join(', ')}. Known instance IDs#{' (host names are also accepted)' if match_host_names}: " \
+          "#{topology.filter_map(&:id).sort.join(', ')}. Names are matched case-insensitively."
+        )
+      end
+
+      # Forgets which configured values {warn_unmatched} has warned about, so they are warned about again.
+      def clear_warnings
+        WARNED_VALUES.clear
       end
 
       def invalid_pairs_error(name, value)

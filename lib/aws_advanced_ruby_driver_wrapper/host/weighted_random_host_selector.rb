@@ -64,6 +64,19 @@ module AwsAdvancedRubyDriverWrapper
         nil
       end
 
+      # Logs a warning, once per configured value, if the weights in +props+ name hosts that match no instance ID or
+      # host name in +topology+. Called with the whole topology, since a selection may be made from only some of its
+      # hosts.
+      #
+      # @param topology [Array<HostInfo>] every host in the cluster.
+      # @param props [Hash, Concurrent::Map, nil] connection properties holding the host weights.
+      def warn_unmatched_weights(topology, props)
+        return if props.nil?
+
+        property = PropertyDefinition::WEIGHTED_RANDOM_HOST_WEIGHT_PAIRS
+        HostWeightPairs.warn_unmatched(property.get(props), topology, property.name, match_host_names: true)
+      end
+
       private
 
       # @return [Hash{String => Integer}] the configured weights, keyed by lowercase instance ID or host name

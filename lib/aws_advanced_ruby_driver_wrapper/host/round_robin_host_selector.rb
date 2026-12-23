@@ -75,6 +75,18 @@ module AwsAdvancedRubyDriverWrapper
         end
       end
 
+      # Logs a warning, once per configured value, if the weights in +props+ name instance IDs that are not in
+      # +topology+. Called with the whole topology, since a selection may be made from only some of its hosts.
+      #
+      # @param topology [Array<HostInfo>] every host in the cluster.
+      # @param props [Hash, Concurrent::Map, nil] connection properties holding the round robin weights.
+      def warn_unmatched_weights(topology, props)
+        return if props.nil?
+
+        property = PropertyDefinition::ROUND_ROBIN_HOST_WEIGHT_PAIRS
+        HostWeightPairs.warn_unmatched(property.get(props)&.to_s, topology, property.name)
+      end
+
       private
 
       def next_host(state, eligible_hosts)

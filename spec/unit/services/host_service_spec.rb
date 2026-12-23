@@ -124,6 +124,50 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Services::HostService do
       end
     end
 
+    context 'when warning about unmatched host weights' do
+      let(:logger) { AwsAdvancedRubyDriverWrapper.logger }
+      let(:reader_role) { AwsAdvancedRubyDriverWrapper::Host::HostRole::READER }
+
+      before do
+        allow(logger).to receive(:warn)
+        service.instance_variable_set(:@all_hosts, hosts)
+      end
+
+      after do
+        AwsAdvancedRubyDriverWrapper::Host::HostWeightPairs.clear_warnings
+        AwsAdvancedRubyDriverWrapper::Host::RoundRobinHostSelector.clear_cache
+      end
+
+      %w[round_robin weighted_random].each do |strategy|
+        it "checks the #{strategy} weights against the whole topology, not the hosts selected from" do
+          wrapper_props[:"#{strategy}_host_weight_pairs"] = 'writer-id:2,reader-id:3'
+
+          # As in reader failover: only readers, then fewer of them once a candidate has failed.
+          service.select_host([reader], reader_role, strategy)
+          service.select_host([], reader_role, strategy)
+
+          expect(logger).not_to have_received(:warn)
+        end
+
+        it "warns about #{strategy} weights that name a host missing from the topology" do
+          wrapper_props[:"#{strategy}_host_weight_pairs"] = 'reader-id:3,reader-id-9:2'
+
+          service.select_host([reader], reader_role, strategy)
+
+          expect(logger).to have_received(:warn).with(/\A#{strategy}_host_weight_pairs .* no effect: reader-id-9\./)
+        end
+      end
+
+      it 'does not ask a selector without a weight check to check its weights' do
+        selector = instance_double('CustomSelector', select_host: reader)
+        described_class.register_host_selector('custom', selector)
+
+        expect(service.select_host([reader], reader_role, 'custom')).to eq(reader)
+      ensure
+        described_class.reset_host_selectors
+      end
+    end
+
     context 'without a connection service' do
       let(:connection_service) { nil }
 

@@ -1232,6 +1232,7 @@ How `round_robin` behaves:
 - The position in the cycle is shared by every connection in the process to the same cluster (hosts are matched by hostname), and is forgotten after 10 minutes without a selection. It isn't shared between processes, so each Puma or job worker runs its own cycle.
 - Give every connection to a cluster the same weight settings. A selection with different weights than the previous one restarts the shared cycle, so two `database.yml` entries for one cluster with different weights can keep selecting the same host. An entry that leaves a weight parameter unset keeps the value already in use.
 - An invalid weight is rejected at connection setup with an `ArgumentError`: `round_robin_host_weight_pairs must be a comma-separated list of <host>:<weight> pairs, where each weight is an integer greater than or equal to 1, got: <value>` or `round_robin_default_weight must be an integer greater than or equal to 1, got: <value>`. A non-integer `round_robin_default_weight` such as `"1.5"` raises `TypeError` (`round_robin_default_weight: expected Integer, got String`).
+- A name in `round_robin_host_weight_pairs` that matches no instance identifier in the cluster topology has no effect. The wrapper logs a warning once per configured value: `round_robin_host_weight_pairs names hosts that are not in the cluster topology, so their weights have no effect: <names>. ...`.
 - It only decides which host a new connection is opened to (initial connection and reader failover). Queries on an open connection are never rebalanced.
 
 **`weighted_random` parameters** `[Unreleased]` (wrapper-wide, all optional):
@@ -1249,6 +1250,7 @@ How `round_robin` behaves:
 How `weighted_random` behaves:
 - Each selection is independent: there's no shared state between connections or processes, so different `database.yml` entries can safely use different weights.
 - An invalid weight is rejected at connection setup with an `ArgumentError`: `weighted_random_host_weight_pairs must be a comma-separated list of <host>:<weight> pairs, where each weight is an integer greater than or equal to 1, got: <value>` or `weighted_random_default_weight must be an integer greater than or equal to 1, got: <value>`. A non-integer `weighted_random_default_weight` such as `"1.5"` raises `TypeError` (`weighted_random_default_weight: expected Integer, got String`).
+- A name in `weighted_random_host_weight_pairs` that matches no instance identifier or hostname in the cluster topology has no effect. The wrapper logs a warning once per configured value: `weighted_random_host_weight_pairs names hosts that are not in the cluster topology, so their weights have no effect: <names>. ...`.
 - It only decides which host a new connection is opened to (initial connection and reader failover). Queries on an open connection are never rebalanced.
 
 There is no `leastConnections`, `fastestResponse`, or `highestWeight` in this wrapper (nor, before `[Unreleased]`, `roundRobin` or `weightedRandom`). To use another policy, register a selector at boot:
