@@ -527,6 +527,25 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Utils::ConnectionConfigParser do
       end.not_to raise_error
     end
 
+    it 'raises ArgumentError for malformed weighted random host weight pairs' do
+      expect do
+        parser.parse(:postgresql, host: 'h', weighted_random_host_weight_pairs: 'instance-1:2,instance-2')
+      end.to raise_error(ArgumentError, /weighted_random_host_weight_pairs.*instance-1:2,instance-2/)
+    end
+
+    it 'accepts valid weighted random host weight pairs' do
+      expect do
+        parser.parse(:postgresql, host: 'h', weighted_random_host_weight_pairs: 'instance-1:2,instance-2.example.com:3',
+                                  weighted_random_default_weight: 2)
+      end.not_to raise_error
+    end
+
+    it 'raises ArgumentError for a weighted random default weight below 1' do
+      expect do
+        parser.parse(:postgresql, host: 'h', weighted_random_default_weight: '0')
+      end.to raise_error(ArgumentError, /weighted_random_default_weight.*"0"/)
+    end
+
     it 'does not run the validator on get after a valid parse' do
       config = parser.parse(:postgresql, host: 'h', failover_timeout_sec: 60)
       expect { AwsAdvancedRubyDriverWrapper::PropertyDefinition::FAILOVER_TIMEOUT_SEC.get(config.wrapper_props) }.not_to raise_error
