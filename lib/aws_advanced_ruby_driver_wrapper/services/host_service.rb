@@ -20,13 +20,15 @@ require_relative '../host/random_host_selector'
 require_relative '../host/host_availability_strategy_factory'
 require_relative '../utils/storage/expiration_cache'
 require_relative '../host/round_robin_host_selector'
+require_relative '../host/weighted_random_host_selector'
 
 module AwsAdvancedRubyDriverWrapper
   module Services
     class HostService
       DEFAULT_HOST_SELECTORS = {
         Host::RandomHostSelector::STRATEGY_NAME => Host::RandomHostSelector.new,
-        Host::RoundRobinHostSelector::STRATEGY_NAME => Host::RoundRobinHostSelector.new
+        Host::RoundRobinHostSelector::STRATEGY_NAME => Host::RoundRobinHostSelector.new,
+        Host::WeightedRandomHostSelector::STRATEGY_NAME => Host::WeightedRandomHostSelector.new
       }.freeze
 
       attr_accessor :host_list_provider
