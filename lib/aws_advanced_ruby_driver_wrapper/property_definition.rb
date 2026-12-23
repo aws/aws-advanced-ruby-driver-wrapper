@@ -142,8 +142,9 @@ module AwsAdvancedRubyDriverWrapper
     # -- Host Selection --
     ROUND_ROBIN_HOST_WEIGHT_PAIRS = WrapperProperty.new(
       :round_robin_host_weight_pairs,
-      'Comma-separated list of <instance-id>:<weight> pairs for the round_robin host selection strategy. The weight is ' \
-      'the number of times in a row the host is selected in each cycle, and must be an integer of 1 or more.',
+      'Comma-separated list of <host>:<weight> pairs for the round_robin host selection strategy, keyed by instance ID ' \
+      'or host name. The weight is the number of times in a row the host is selected in each cycle, and must be an ' \
+      'integer of 1 or more.',
       default_value: nil,
       type: String,
       validator: ->(val, name) { Host::HostWeightPairs.parse(val, name) }

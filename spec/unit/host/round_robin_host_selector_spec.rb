@@ -137,6 +137,18 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Host::RoundRobinHostSelector do
       expect(select_hosts(hosts123, props, 8)).to eq(%w[host-1 host-1 host-1 host-2 host-2 host-3 host-3 host-1])
     end
 
+    it 'matches weights by host name as well as by instance ID, whatever the case' do
+      props = { round_robin_host_weight_pairs: 'HOST-1:3,host-2:2' }
+
+      expect(select_hosts(hosts123, props, 7)).to eq(%w[host-1 host-1 host-1 host-2 host-2 host-3 host-1])
+    end
+
+    it 'prefers the weight keyed by instance ID over the one keyed by host name' do
+      props = { round_robin_host_weight_pairs: 'host-1:3,instance-1:2' }
+
+      expect(select_hosts(hosts123, props, 4)).to eq(%w[host-1 host-1 host-2 host-3])
+    end
+
     it 'accepts whitespace around the host names' do
       props = { round_robin_host_weight_pairs: ' instance-1 :2, instance-2:1' }
 
@@ -302,19 +314,21 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Host::RoundRobinHostSelector do
 
     before { allow(logger).to receive(:warn) }
 
-    it 'warns once about configured instance IDs that are not in the topology' do
+    it 'warns once about configured names that are not in the topology' do
       props = { round_robin_host_weight_pairs: 'instance-0:2,INSTANCE-1:3,instance-9:2' }
       2.times { selector.warn_unmatched_weights(hosts123, props) }
 
       expect(logger).to have_received(:warn).once.with(
-        /\Around_robin_host_weight_pairs .* no effect: instance-9\. Known instance IDs: instance-0, instance-1, instance-2, instance-3\./
+        /\Around_robin_host_weight_pairs .* no effect: instance-9\. Known instance IDs .*: instance-0, instance-1, instance-2, instance-3\./
       )
     end
 
-    it 'does not match host names' do
-      selector.warn_unmatched_weights(hosts123, { round_robin_host_weight_pairs: 'host-1:2' })
+    it 'matches host names as well as instance IDs' do
+      selector.warn_unmatched_weights(hosts123, { round_robin_host_weight_pairs: 'HOST-1:2,instance-2:3' })
+      expect(logger).not_to have_received(:warn)
 
-      expect(logger).to have_received(:warn).with(/no effect: host-1\./)
+      selector.warn_unmatched_weights(hosts123, { round_robin_host_weight_pairs: 'host-9:2' })
+      expect(logger).to have_received(:warn).with(/no effect: host-9\. Known instance IDs \(host names are also accepted\): /)
     end
 
     it 'does nothing without weights' do
