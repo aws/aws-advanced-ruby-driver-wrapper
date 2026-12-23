@@ -82,7 +82,7 @@ module AwsAdvancedRubyDriverWrapper
         return if unmatched.empty? || !WARNED_VALUES.add?(warned_key)
 
         AwsAdvancedRubyDriverWrapper.logger.warn(
-          "#{name} names hosts that are not in the cluster topology, so their weights have no effect: " \
+          "#{name} names hosts that are not in the current cluster topology, so their weights have no effect: " \
           "#{unmatched.join(', ')}. Known instance IDs#{' (host names are also accepted)' if match_host_names}: " \
           "#{topology.filter_map(&:id).sort.join(', ')}. Names are matched case-insensitively."
         )

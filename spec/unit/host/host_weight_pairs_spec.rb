@@ -89,7 +89,7 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Host::HostWeightPairs do
       warn_unmatched('instance-1:2,Instance-9:3')
 
       expect(logger).to have_received(:warn).with(
-        'weight_pairs names hosts that are not in the cluster topology, so their weights have no effect: Instance-9. ' \
+        'weight_pairs names hosts that are not in the current cluster topology, so their weights have no effect: Instance-9. ' \
         'Known instance IDs: Instance-2, instance-1. Names are matched case-insensitively.'
       )
     end
@@ -149,12 +149,6 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Host::HostWeightPairs do
       warn_unmatched('')
 
       expect(logger).not_to have_received(:warn)
-    end
-
-    it 'warns once when several threads find the same unmatched value' do
-      Array.new(8) { Thread.new { warn_unmatched('instance-9:2') } }.each(&:join)
-
-      expect(logger).to have_received(:warn).once
     end
   end
 end

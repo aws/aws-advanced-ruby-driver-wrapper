@@ -84,7 +84,7 @@ module AwsAdvancedRubyDriverWrapper
         return if props.nil?
 
         property = PropertyDefinition::ROUND_ROBIN_HOST_WEIGHT_PAIRS
-        HostWeightPairs.warn_unmatched(property.get(props)&.to_s, topology, property.name, match_host_names: true)
+        HostWeightPairs.warn_unmatched(property.get(props), topology, property.name, match_host_names: true)
       end
 
       private

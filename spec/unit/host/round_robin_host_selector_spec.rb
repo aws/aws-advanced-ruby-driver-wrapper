@@ -143,6 +143,12 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Host::RoundRobinHostSelector do
       expect(select_hosts(hosts123, props, 7)).to eq(%w[host-1 host-1 host-1 host-2 host-2 host-3 host-1])
     end
 
+    it 'matches weights by host name for hosts without an instance ID' do
+      hosts = %w[host-a host-b].map { |name| AwsAdvancedRubyDriverWrapper::Host::HostInfo.new(host: name, role: host_role::READER) }
+
+      expect(select_hosts(hosts, { round_robin_host_weight_pairs: 'HOST-A:2' }, 4)).to eq(%w[host-a host-a host-b host-a])
+    end
+
     it 'prefers the weight keyed by instance ID over the one keyed by host name' do
       props = { round_robin_host_weight_pairs: 'host-1:3,instance-1:2' }
 
