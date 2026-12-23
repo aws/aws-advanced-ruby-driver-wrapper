@@ -54,7 +54,7 @@ module AwsAdvancedRubyDriverWrapper
         @retry_interval_sec = PropertyDefinition::INITIAL_CONNECTION_RETRY_INTERVAL_SEC.get_float(props)
         @wait_for_topology_sec = PropertyDefinition::INITIAL_CONNECTION_WAIT_FOR_TOPOLOGY_SEC.get_float(props)
         @host_selector_strategy = PropertyDefinition::INITIAL_CONNECTION_HOST_SELECTOR_STRATEGY.get(props)
-        Services::HostService.validate_strategy!(@host_selector_strategy)
+        Services::HostService.validate_strategy!(@host_selector_strategy, props)
         @accessible_regions = Utils::AccessibleRegions.parse(props)
         @subscribed_methods = SUBSCRIBED_METHODS
         @instance_host_pattern_set = [

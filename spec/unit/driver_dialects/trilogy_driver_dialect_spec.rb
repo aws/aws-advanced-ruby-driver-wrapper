@@ -262,4 +262,10 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::DriverDialects::TrilogyDriverDialec
       expect(dialect.sql_state(Trilogy::ProtocolError.from_code('no such table', 1146))).to be_nil
     end
   end
+
+  describe '#query_timeout_property' do
+    it 'names read_timeout in the driver props' do
+      expect(dialect.query_timeout_property).to eq(%i[driver_props read_timeout])
+    end
+  end
 end

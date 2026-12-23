@@ -487,4 +487,10 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::DriverDialects::PgDriverDialect do
       expect(unanswerable).to be_empty
     end
   end
+
+  describe '#query_timeout_property' do
+    it 'names pg_query_timeout_sec in the wrapper props' do
+      expect(dialect.query_timeout_property).to eq(%i[wrapper_props pg_query_timeout_sec])
+    end
+  end
 end

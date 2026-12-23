@@ -704,6 +704,7 @@ This table is the complete list of built-in plugin codes as of the version basel
 | 300 | `initial_connection` |
 | 400 | `failover` |
 | 500 | `gdb_failover` |
+| 1600 | `fastest_response` |
 | 1800 | `iam` |
 | 1900 | `secrets_manager` |
 | 2000 | `federated_auth` 1.1.0+ |
@@ -1085,6 +1086,28 @@ production:
   connection_lifetime_action: reconnect
 ```
 
+### 5.11 `fastest_response` - Fastest response host selection
+
+Measures how long each host of the cluster takes to answer, in the background, so the `fastest_response` host selection strategy (§7) can pick the quickest one. The plugin selects nothing itself: name the strategy in `initial_connection_host_selector_strategy` or `failover_reader_host_selector_strategy`. Naming the strategy without `fastest_response` in `wrapper_plugins` raises `AwsError` at connection setup.
+
+- **How it measures:** one monitor per `cluster_id`, shared by every connection in the process, keeps one monitoring connection per host. Every `fastest_response_measurement_interval_sec` it runs `SELECT 1` five times on each host; the mean is the host's response time. A failed probe removes the host's measurement, and a measurement expires after three intervals. Between intervals it measures only hosts it has not measured before, for example one that joined the cluster, so opening connections does not raise the probe rate. After a Blue/Green switchover (`bg` plugin) it drops its connection to each host named in the reset and measures it again.
+- **Ranking:** hosts without a fresh measurement rank after measured hosts. Exact ties, and every choice until the first measurements arrive, are random.
+- **Shared monitor:** the first connection to start it decides the interval, timeout, credentials and `frt_monitoring_` overrides for every connection with the same `cluster_id`; later values are ignored. Give them identical settings.
+- **Lifetime:** it runs while any connection using the plugin is open. Otherwise it exits after 10 minutes (or twice the interval, if longer) without the strategy or plugin being used, and the next connection that uses the plugin starts it again. Until then no host is measured and the strategy picks at random.
+- **Monitoring connections** are opened like the topology monitor's, so authentication plugins apply. Override their driver options with the `frt_monitoring_` prefix (§6.2).
+
+**Parameters:**
+
+| Name | Type | Default | Description |
+|---|---|---|---|
+| `fastest_response_measurement_interval_sec` | Float | `30` | Seconds between measurements. Must be positive. |
+| `fastest_response_measurement_timeout_sec` | Float | `10` | Timeout in seconds for one round trip, set as `read_timeout` (MySQL drivers) or `pg_query_timeout_sec` (PostgreSQL). The MySQL drivers take whole seconds, so a fraction is rounded up (`0.5` becomes `1`). A shorter value set on the connection itself is kept. `0` sets none, leaving the connection's own timeouts or the 5-second monitoring default. |
+
+```yaml
+  wrapper_plugins: failover,initial_connection,fastest_response
+  failover_reader_host_selector_strategy: fastest_response
+```
+
 ---
 
 ## 6. Wrapper-Wide Parameters Reference
@@ -1109,12 +1132,13 @@ All plugin parameters are listed per plugin in §5. Driver options - TLS options
 
 ### 6.2 Monitoring-connection property prefixes
 
-The wrapper opens its own connections for topology discovery and Blue/Green status. A prefix applies a setting only to those connections; it is stripped before the setting reaches the driver.
+The wrapper opens its own connections for topology discovery, Blue/Green status and response-time measurement. A prefix applies a setting only to those connections; it is stripped before the setting reaches the driver.
 
 | Prefix                 | Applies to                                                                    |
 |------------------------|-------------------------------------------------------------------------------|
 | `topology_monitoring_` | Topology monitor connections (`failover`, `gdb_failover`, topology discovery) |
 | `bg_monitoring_`       | `bg` status-monitoring connections                                            |
+| `frt_monitoring_`      | `fastest_response` response-time measurement connections                      |
 
 Use them to give monitor connections their own timeouts, separate from application connections (see the note on what a short monitor connect timeout does and doesn't do in §5.1). There are no other monitoring prefixes.
 
@@ -1215,6 +1239,7 @@ Used by `initial_connection_host_selector_strategy` and `failover_reader_host_se
 | `random` | Picks uniformly at random among available hosts matching the requested role. **Default.** Before `[Unreleased]`, the only built-in strategy. |
 | `round_robin` `[Unreleased]` | Takes turns across the available hosts matching the requested role, in order of host name. Optionally weighted (below). |
 | `weighted_random` `[Unreleased]` | Picks at random among the available hosts matching the requested role, each with a probability proportional to its configured weight. With no weights configured, behaves like `random`. |
+| `fastest_response` | Picks the available host with the lowest measured response time. Needs the `fastest_response` plugin (§5.11); without it connection setup raises `AwsError`. Hosts not yet measured rank last. |
 
 **`round_robin` parameters** `[Unreleased]` (wrapper-wide, all optional):
 
@@ -1253,7 +1278,7 @@ How `weighted_random` behaves:
 - A name in `weighted_random_host_weight_pairs` that matches no instance identifier or hostname in the cluster topology has no effect. The wrapper logs a warning once per configured value: `weighted_random_host_weight_pairs names hosts that are not in the current cluster topology, so their weights have no effect: <names>. ...`. The check needs a cluster topology, so a typo isn't reported for a database the wrapper discovers no topology for (such as a single DB instance). An instance added to the cluster after the warning isn't re-checked, so the warning can be out of date.
 - It only decides which host a new connection is opened to (initial connection and reader failover). Queries on an open connection are never rebalanced.
 
-There is no `leastConnections`, `fastestResponse`, or `highestWeight` in this wrapper (nor, before `[Unreleased]`, `roundRobin` or `weightedRandom`). To use another policy, register a selector at boot:
+There is no `leastConnections` or `highestWeight` in this wrapper (nor, before `[Unreleased]`, `roundRobin`, `weightedRandom` or `fastestResponse`; use the snake_case names `round_robin`, `weighted_random` and `fastest_response`). To use another policy, register a selector at boot:
 
 ```ruby
 class LeastLagHostSelector
@@ -1281,7 +1306,7 @@ Constraints: a selector is shared process-wide, so `select_host` must be thread-
 
 From 1.1.0, connection setup rejects it (when `failover`, `gdb_failover`, or `initial_connection` is enabled): `Unsupported host selection strategy: '<name>'. Registered strategies: <names>. Register a custom strategy with AwsAdvancedRubyDriverWrapper::Services::HostService.register_host_selector before opening a connection that uses it.` A selector that raises while selecting is logged as a warning and treated as finding no host.
 
-On any version, when reviewing a config check that every strategy name is `random` (or, from `[Unreleased]`, `round_robin` or `weighted_random`) or a selector the app registers at boot, before any connection is opened. Note that `round_robin_*` and `weighted_random_*` parameters have no effect unless a strategy property names that strategy (an invalid value is still rejected at setup).
+On any version, when reviewing a config check that every strategy name is `random` (or, from `[Unreleased]`, `round_robin`, `weighted_random` or `fastest_response`, which also needs the `fastest_response` plugin) or a selector the app registers at boot, before any connection is opened. Note that `round_robin_*` and `weighted_random_*` parameters have no effect unless a strategy property names that strategy (an invalid value is still rejected at setup).
 
 ### 7.1 Host availability strategy `[Unreleased]`
 
@@ -1682,10 +1707,11 @@ All under `AwsAdvancedRubyDriverWrapper::Errors`, subclasses of `AwsError`:
 | IAM auth fails on MySQL                                                                                                                                                                                      | Missing `enable_cleartext_plugin: true` (or no TLS)                                                                                                          | Add it with `ssl_mode: verify_identity` + `sslca`                                                                                                                       |
 | IAM token generated for the wrong host/region                                                                                                                                                                | Connecting through IP, own domain, or global endpoint                                                                                                        | `iam_host` (+ `iam_region`); `initial_connection` on the global endpoint                                                                                                |
 | New connections fail hours after deploy while existing ones keep working. `iam`: the database rejects the token (`PAM authentication failed` / MySQL `Access denied`; under Active Record usually `ActiveRecord::DatabaseConnectionError` with the username/password message). `secrets_manager`: the secret fetch raises an AWS SDK error such as `ExpiredTokenException` | Temporary AWS credentials in environment variables expired. Tokens are still signed with them locally, so the database rejects them; a cached secret keeps working until it's dropped (20 minutes after the last successful fetch), then the fetch fails | Use a refreshing source (instance profile, task role, assume role in config) (§6.4) |
-| 1.1.0+ `Unsupported host selection strategy: '<name>'. Registered strategies: ...` | A misspelled strategy name, or a custom selector not registered before the connection was opened | Use `random` (or, from `[Unreleased]`, `round_robin` or `weighted_random`), fix the spelling, or register the selector at boot (§7) |
+| 1.1.0+ `Unsupported host selection strategy: '<name>'. Registered strategies: ...` | A misspelled strategy name, or a custom selector not registered before the connection was opened | Use `random` (or, from `[Unreleased]`, `round_robin`, `weighted_random` or `fastest_response`), fix the spelling, or register the selector at boot (§7) |
 | `[Unreleased]` `default_host_availability_strategy must be 'exponential_backoff' or not set, got: <value>` / `host_availability_strategy_max_retries must be a positive integer, got: <value>` / `host_availability_strategy_initial_backoff_time_sec must be a positive number, got: <value>` (`ArgumentError`) | A JDBC spelling such as `exponentialBackoff`, or a value of 0 or below. A value of the wrong type, such as `2.5` or `"abc"` for `host_availability_strategy_max_retries`, raises `TypeError` (`<name>: expected Integer, got Float`) instead | Use `exponential_backoff` and positive values (§7.1) |
 | `[Unreleased]` `round_robin_host_weight_pairs must be a comma-separated list of <host>:<weight> pairs, where each weight is an integer greater than or equal to 1, got: <value>` / `round_robin_default_weight must be an integer greater than or equal to 1, got: <value>` (`ArgumentError`) | A malformed pair (missing host, colon, or weight; spaces around the weight) or a weight below 1 | Fix the value, e.g. `instance-1:1,instance-2:4`, keyed by instance identifier or hostname (§7) |
 | `[Unreleased]` `weighted_random_host_weight_pairs must be a comma-separated list of <host>:<weight> pairs, where each weight is an integer greater than or equal to 1, got: <value>` / `weighted_random_default_weight must be an integer greater than or equal to 1, got: <value>` (`ArgumentError`) | A malformed `weighted_random_host_weight_pairs` pair (missing host, colon, or weight; spaces around the weight) or a weight below 1 | Fix the value, e.g. `instance-1:1,instance-2:4`, keyed by instance identifier or hostname (§7) |
+| `The 'fastest_response' host selection strategy requires the 'fastest_response' plugin` (`AwsError`) | The strategy is named but `fastest_response` is not in `wrapper_plugins` | Add `fastest_response` to `wrapper_plugins` (§5.11) |
 | 1.1.0+ `SamlAuthError` from `federated_auth` / `okta` | Missing parameter, IdP sign-in rejected or unreachable, Okta MFA required, or STS refused the role | See §5.9; check `idp_endpoint` (host only), credentials, `iam_role_arn` / `iam_idp_arn` |
 | 1.1.0+ `<value> is not a valid telemetry_traces_backend` (or `telemetry_metrics_backend`) | `enable_telemetry: true` without both backends set | Set both to `otlp` or `none` (§6.5) |
 | 1.1.0+ `The kms_encryption plugin does not support the trilogy driver` | `kms_encryption` with `aws_trilogy` / `WrapperTrilogyClient` | Use `mysql2` for connections that need encryption |
@@ -1735,13 +1761,14 @@ Flag these whenever they appear in user configs:
 | `failover` / `initial_connection` on a single instance or community database | Nothing to fail over to or resolve | Leave them out (set `wrapper_plugins` explicitly) |
 | Several clusters without distinct `cluster_id` | Topology cache collisions, wrong-cluster failover | Distinct `cluster_id` per cluster |
 | Different `cluster_id` values for entries pointing at the same cluster | Duplicate monitor threads and caches | Same `cluster_id` for the same cluster |
+| Different `fastest_response_measurement_*`, credentials or `frt_monitoring_*` values on connections that share a `cluster_id` | The `fastest_response` monitor is shared per `cluster_id` and takes its interval, timeout, credentials and `frt_monitoring_*` overrides from whichever connection starts it first; later connections' values are silently ignored | Put identical values on every connection that shares the `cluster_id` |
 | IP / own domain host without `cluster_instance_host_pattern` | Topology discovery can't build per-instance hostnames | Set `cluster_instance_host_pattern` |
 | Asking for read/write splitting or per-query reader balancing | Not a wrapper feature in Ruby | Active Record roles (§3.7); a connection stays on the reader it opened |
 | Saying "reads inside a write transaction stay on the writer" | Only true for reads *outside* `connected_to(role: :reading)`. A `connected_to(role: :reading)` block inside an open write transaction still switches to the replica, so its reads don't see the transaction's uncommitted writes | Say precisely: reads outside the block use the writer (and see the transaction); reads inside the block go to a replica, outside the transaction (§3.7a) |
 | Estimating database connections as "processes × pool size" | Active Record opens pool connections lazily, so a process never uses more than the threads that touch the database at once - a pool larger than the thread count is never filled | Peak per process per role = min(threads using the database, pool). Sum that over every process (web and job workers), per role, and compare each role's total with its instance's connection limit (§13.1) |
 | Asking for an internal connection pool | Not a wrapper feature in Ruby | Active Record's pool; with direct connections, the app owns pooling |
 | Asking for EFM / host health probing | No such plugin in Ruby | Driver socket/statement timeouts, `topology_monitoring_*` timeouts for monitor connections; failover reacts when a call fails. From 1.1.0, a `mysql2` `read_timeout` also starts failover, so set it above the slowest legitimate query |
-| Host selection strategy other than the built-in ones without registering it (or a misspelled name) | Only `random` is built in (from `[Unreleased]`, also `round_robin` and `weighted_random`). Before 1.1.0 (known issue in 1.0.1) an unknown name fails silently - no connection spreading, and reader failover never selects a reader; from 1.1.0 it raises `Unsupported host selection strategy` at connection setup (§7) | Use `random` (or, from `[Unreleased]`, `round_robin` or `weighted_random`), or register a custom selector at boot (§7) |
+| Host selection strategy other than the built-in ones without registering it (or a misspelled name) | Only `random` is built in (from `[Unreleased]`, also `round_robin`, `weighted_random` and `fastest_response`). Before 1.1.0 (known issue in 1.0.1) an unknown name fails silently - no connection spreading, and reader failover never selects a reader; from 1.1.0 it raises `Unsupported host selection strategy` at connection setup (§7) | Use `random` (or, from `[Unreleased]`, `round_robin`, `weighted_random` or `fastest_response`, which needs the `fastest_response` plugin (§5.11)), or register a custom selector at boot (§7) |
 | Different `round_robin_host_weight_pairs` / `round_robin_default_weight` on entries for the same cluster `[Unreleased]` | The cycle is shared per cluster and restarts whenever the weights change, so hosts can be starved | Use the same weight settings on every entry for the cluster (§7) |
 | Two auth plugins (`iam`, `secrets_manager`, and 1.1.0+ `federated_auth` / `okta`) | `PluginConflictError` | Pick one |
 | 1.1.0+ `prepared_statements: true` with `aws_trilogy`, or `kms_encryption` with `trilogy` | Neither is supported by the trilogy driver; both raise at setup | Drop `prepared_statements`, or use `mysql2` for encrypted columns |
@@ -1843,7 +1870,7 @@ When a user asks for one of these, say it isn't available and offer the alternat
 | Internal connection pool                                                             | Not available, **by design**: it would conflict with Active Record's own pool                                                                                                                                                      | Active Record's pool; with direct connections, the app owns pooling                                                                                                                                                     |
 | Enhanced failure monitoring (host health probes)                                     | Not available, **by design**: it requires closing a stalled connection from another thread, which can't be done reliably and safely in Ruby. Driver timeouts and TCP keepalive settings catch most if not all of the same failures | Driver timeouts and keepalives (pg: `connect_timeout`, `keepalives_idle` / `keepalives_interval` / `keepalives_count`; mysql2: `connect_timeout`, `read_timeout`, `write_timeout`); `failover` reacts when a call fails. Before 1.1.0, a `mysql2` `read_timeout` doesn't start failover; from 1.1.0 it does, so set it above the slowest legitimate query (§5.1) |
 | Configuration presets / profiles                                                     | Not available                                                                                                                                                                                                                      | The recipes in §3                                                                                                                                                                                                       |
-| Host selection strategies other than `random` (and, from `[Unreleased]`, `round_robin` and `weighted_random`) | Not built in | Register a custom selector (§7) |
+| Host selection strategies other than `random` (and, from `[Unreleased]`, `round_robin`, `weighted_random` and `fastest_response`) | Not built in | Register a custom selector (§7) |
 | Federated / SAML / Okta authentication | Before 1.1.0: not available. From 1.1.0: `federated_auth` (AD FS) and `okta` (§5.9); other SAML providers are not available | Before 1.1.0: `iam` or `secrets_manager` |
 | Aurora Limitless plugin                                                              | Not available                                                                                                                                                                                                                      | -                                                                                                                                                                                                                       |
 | Query caching, query logging, execution-time plugins | Not available | Active Record instrumentation / your APM |
@@ -1875,7 +1902,7 @@ Users coming from the AWS Advanced JDBC Wrapper often paste its names. Translate
 | `failoverMode`                                                                                  | `failover_mode`                          | Values use underscores (`strict_writer`); hyphenated spellings are also accepted.                                                                                       |
 | `failoverTimeoutMs`                                                                             | `failover_timeout_sec`                   | **Divide by 1000** - Ruby time parameters are seconds.                                                                                                                  |
 | `clusterTopologyRefreshRateMs`                                                                  | `cluster_topology_refresh_rate_sec`      | Divide by 1000.                                                                                                                                                         |
-| `failoverReaderHostSelectorStrategy`                                                            | `failover_reader_host_selector_strategy` | Before `[Unreleased]`, only `random` is built in; from `[Unreleased]`, `roundRobin` is `round_robin` and `weightedRandom` is `weighted_random` (§7). |
+| `failoverReaderHostSelectorStrategy`                                                            | `failover_reader_host_selector_strategy` | Before `[Unreleased]`, only `random` is built in; from `[Unreleased]`, `roundRobin` is `round_robin` and `weightedRandom` is `weighted_random`, and `fastestResponse` is `fastest_response` (§7). |
 | `roundRobinHostWeightPairs`, `roundRobinDefaultWeight` | `round_robin_host_weight_pairs`, `round_robin_default_weight` `[Unreleased]` | Same format; keyed by instance identifier, or by hostname (§7). |
 | `weightedRandomHostWeightPairs` | `weighted_random_host_weight_pairs`, plus `weighted_random_default_weight` (default 1) for hosts not named `[Unreleased]` | Same format; keyed by instance identifier or hostname. The topology's load-based host weight is never used (§7). |
 | `enableConnectFailover`                                                                         | `enable_connect_failover`                |                                                                                                                                                                         |

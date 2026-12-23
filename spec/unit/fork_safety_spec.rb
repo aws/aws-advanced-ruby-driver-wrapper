@@ -99,6 +99,18 @@ RSpec.describe AwsAdvancedRubyDriverWrapper, 'after fork' do
     expect(result).to eq(same: false, fresh_thread_alive: true, inherited_closed: nil, inherited_abandoned: true)
   end
 
+  it 'forgets the inherited response time measurements in the child only' do
+    selector = AwsAdvancedRubyDriverWrapper::Host::FastestResponseSelector
+    selector.record('reader-1', 2.0, ttl_sec: 60)
+
+    result = in_forked_child { selector.response_time_ms('reader-1') }
+
+    expect(result).to be_nil
+    expect(selector.response_time_ms('reader-1')).to eq(2.0)
+  ensure
+    selector.clear_cache
+  end
+
   it 'leaves the parent monitor running and registered' do
     inherited = start_test_monitor
 
