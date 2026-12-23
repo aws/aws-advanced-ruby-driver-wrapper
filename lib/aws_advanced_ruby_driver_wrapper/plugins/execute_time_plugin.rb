@@ -28,7 +28,7 @@ module AwsAdvancedRubyDriverWrapper
       MONOTONIC_CLOCK_NS = -> { Process.clock_gettime(Process::CLOCK_MONOTONIC, :nanosecond) }
       TOTAL_NS = ::Concurrent::AtomicFixnum.new(0)
       DEPTH_KEY = :aws_ruby_wrapper_execute_time_depth
-      private_constant :TOTAL_NS, :DEPTH_KEY
+      private_constant :MONOTONIC_CLOCK_NS, :TOTAL_NS, :DEPTH_KEY
 
       class << self
         # @return [Integer] total nanoseconds spent in measured calls since the last reset
@@ -74,7 +74,7 @@ module AwsAdvancedRubyDriverWrapper
           Thread.current[DEPTH_KEY] = depth.zero? ? nil : depth
         end
         elapsed_ns = @clock.call - start
-        TOTAL_NS.update { |total| total + elapsed_ns } if depth.zero?
+        TOTAL_NS.increment(elapsed_ns) if depth.zero?
         logger.debug { "Executed #{method_name} in #{elapsed_ns} nanos (#{elapsed_ns / 1_000_000} ms)." }
         result
       end
