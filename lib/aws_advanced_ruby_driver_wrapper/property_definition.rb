@@ -106,9 +106,10 @@ module AwsAdvancedRubyDriverWrapper
     DEFAULT_HOST_AVAILABILITY_STRATEGY = WrapperProperty.new(
       :default_host_availability_strategy,
       "How the wrapper treats a host after it is marked unavailable. Set to 'exponential_backoff' to let an " \
-      'unavailable host be retried after a backoff period that doubles each time a retry fails, up to 5 ' \
-      'minutes. When not set, the host is skipped until it is marked available again, or until the ' \
-      'first host list refresh at least 5 minutes after it was last marked unavailable.',
+      'unavailable host be retried after a backoff period that doubles each time a retry fails. Either way, a ' \
+      'connection treats the host as available again on its first host list refresh at least 5 minutes after the ' \
+      'host was last marked unavailable. When not set, the host is skipped until then, or until it is marked ' \
+      'available again.',
       default_value: nil,
       type: String,
       validator: lambda do |val, name|
@@ -132,7 +133,8 @@ module AwsAdvancedRubyDriverWrapper
       :host_availability_strategy_initial_backoff_time_sec,
       'For the exponential_backoff host availability strategy, the first backoff period in seconds. It doubles ' \
       'with each further failure in a row: the period lasts this long times 2 to the power of one less than the ' \
-      'number of failures in a row, up to 5 minutes.',
+      'number of failures in a row. A longer period ends at the first host list refresh at least 5 minutes after ' \
+      'the last failure.',
       default_value: Host::ExponentialBackoffHostAvailabilityStrategy::DEFAULT_INITIAL_BACKOFF_TIME_SEC,
       type: Float,
       validator: POSITIVE_FLOAT
