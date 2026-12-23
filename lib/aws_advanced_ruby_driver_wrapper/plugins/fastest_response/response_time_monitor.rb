@@ -320,7 +320,7 @@ module AwsAdvancedRubyDriverWrapper
             next if pending.abandoned || pending.future.resolved? || now - pending.started_at <= deadline_sec
 
             pending.abandoned = true
-            @connections.delete(name)&.abandon
+            @connections.delete(name)
             Host::FastestResponseSelector.remove(name, owner: self)
             logger.debug { "[#{name}] Response time measurement exceeded #{deadline_sec.round(1)}s; abandoned its connection" }
           end
@@ -423,7 +423,7 @@ module AwsAdvancedRubyDriverWrapper
             next if @gauges.key?(host.url)
 
             host_name = host.url
-            @gauges[host_name] = @service_container.telemetry_factory.create_gauge("frt.response.time.#{host.id || host_name}") do
+            @gauges[host_name] = @service_container.telemetry_factory.create_gauge("frt.response.time.#{host.id || host.host}") do
               Host::FastestResponseSelector.response_time_ms(host_name) || -1
             end
           end

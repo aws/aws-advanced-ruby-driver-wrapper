@@ -369,7 +369,7 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::FastestResponse::ResponseT
     end
 
     context 'when a measurement outlasts its deadline' do
-      it 'abandons the connection and removes the measurement, once' do
+      it 'drops the connection reference without abandoning it, and removes the measurement' do
         gate = Queue.new
         allow(monitor).to receive(:measure) { |_host| gate.pop }
         holder = AwsAdvancedRubyDriverWrapper::Monitoring::MonitorConnection.new(driver_dialect).tap { |h| h.set(connection) }
@@ -381,7 +381,8 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::FastestResponse::ResponseT
 
         2.times { monitor.send(:measure_all, [host_info]) }
 
-        expect(driver_dialect).to have_received(:abandon_connection).with(connection).once
+        expect(driver_dialect).not_to have_received(:abandon_connection)
+        expect(monitor.instance_variable_get(:@connections).key?('reader-1:5432/')).to be(false)
         expect(selector.response_time_ms('reader-1:5432/')).to be_nil
         gate << 1.0
       end
