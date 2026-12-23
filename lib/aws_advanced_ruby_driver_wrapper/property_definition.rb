@@ -117,6 +117,22 @@ module AwsAdvancedRubyDriverWrapper
       type: Integer,
       validator: ->(val, name) { Host::HostWeightPairs.parse_weight(val, name) }
     )
+    WEIGHTED_RANDOM_HOST_WEIGHT_PAIRS = WrapperProperty.new(
+      :weighted_random_host_weight_pairs,
+      'Comma-separated list of <host>:<weight> pairs for the weighted_random host selection strategy, keyed by instance ID ' \
+      'or host name. A host is selected with a probability proportional to its weight, which must be an integer of 1 or ' \
+      'more. Hosts not named get weighted_random_default_weight.',
+      default_value: nil,
+      type: String,
+      validator: ->(val, name) { Host::HostWeightPairs.parse(val, name) }
+    )
+    WEIGHTED_RANDOM_DEFAULT_WEIGHT = WrapperProperty.new(
+      :weighted_random_default_weight,
+      'The weighted_random weight of any host not named in weighted_random_host_weight_pairs. Must be an integer of 1 or more.',
+      default_value: 1,
+      type: Integer,
+      validator: ->(val, name) { Host::HostWeightPairs.parse_weight(val, name) }
+    )
     # -- Failover --
     FAILOVER_TIMEOUT_SEC = WrapperProperty.new(
       :failover_timeout_sec,

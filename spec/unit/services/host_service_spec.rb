@@ -99,6 +99,21 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Services::HostService do
       end
     end
 
+    context 'with the weighted_random strategy' do
+      it 'applies the weights in the connection wrapper properties when no properties are given' do
+        wrapper_props[:weighted_random_host_weight_pairs] = 'reader-id:0'
+
+        expect { service.select_host([reader], AwsAdvancedRubyDriverWrapper::Host::HostRole::READER, 'Weighted_Random') }
+          .to raise_error(ArgumentError, /weighted_random_host_weight_pairs/)
+      end
+
+      it 'selects an eligible host' do
+        wrapper_props[:weighted_random_host_weight_pairs] = 'reader-id:3'
+
+        expect(service.select_host(hosts, AwsAdvancedRubyDriverWrapper::Host::HostRole::READER, 'weighted_random')).to eq(reader)
+      end
+    end
+
     context 'without a connection service' do
       let(:connection_service) { nil }
 
@@ -157,7 +172,7 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Services::HostService do
 
       expect { described_class.validate_strategy!('randon') }
         .to raise_error(AwsAdvancedRubyDriverWrapper::Errors::AwsError,
-                        /Registered strategies: least_lag, random, round_robin\..*HostService\.register_host_selector/)
+                        /Registered strategies: least_lag, random, round_robin, weighted_random\..*HostService\.register_host_selector/)
     end
   end
 
@@ -204,6 +219,11 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Services::HostService do
 
     it 'raises an error when overriding the round_robin strategy' do
       expect { described_class.register_host_selector('Round_Robin', instance_double('CustomSelector')) }
+        .to raise_error(AwsAdvancedRubyDriverWrapper::Errors::AwsError, /Cannot override default host selection strategy/)
+    end
+
+    it 'raises an error when overriding the weighted_random strategy' do
+      expect { described_class.register_host_selector('Weighted_Random', instance_double('CustomSelector')) }
         .to raise_error(AwsAdvancedRubyDriverWrapper::Errors::AwsError, /Cannot override default host selection strategy/)
     end
 
