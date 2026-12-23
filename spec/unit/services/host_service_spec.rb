@@ -205,7 +205,9 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Services::HostService do
 
       expect { described_class.validate_strategy!('randon') }
         .to raise_error(AwsAdvancedRubyDriverWrapper::Errors::AwsError,
-                        /Registered strategies: fastest_response, least_lag, random, round_robin, weighted_random\..*HostService\.register_host_selector/)
+                        /Registered strategies: fastest_response, least_lag, random, round_robin, weighted_random\./)
+      expect { described_class.validate_strategy!('randon') }
+        .to raise_error(AwsAdvancedRubyDriverWrapper::Errors::AwsError, /HostService\.register_host_selector/)
     end
   end
 
