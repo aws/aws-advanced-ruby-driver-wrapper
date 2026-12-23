@@ -28,26 +28,24 @@ module AwsAdvancedRubyDriverWrapper
     # A host without a fresh measurement ranks after measured hosts. Ties, and the choice while nothing is measured
     # yet, are broken at random.
     #
-    # Measurements are shared process-wide, keyed by host name. Connections to a cluster share one monitor, so the
-    # first to start it decides the interval, timeouts, credentials and frt_monitoring_ overrides for all of them.
+    # Measurements are shared process-wide, keyed by the host's URL (host and port), so that hosts with the same name
+    # on different ports, such as two clusters reached through tunnels on localhost, do not overwrite each other's.
+    # Connections to a cluster share one monitor, so the first to start it decides the interval, timeouts, credentials
+    # and frt_monitoring_ overrides for all of them.
     class FastestResponseSelector
       STRATEGY_NAME = 'fastest_response'
       PLUGIN_CODE = 'fastest_response'
-      # The least time between attempts to start a cluster's monitor from selections that find nothing measured.
-      MONITOR_START_RETRY_SEC = 1.0
 
       # A response time in milliseconds, the monotonic time it expires at, and the monitor that recorded it.
       Measurement = Data.define(:response_time_ms, :expires_at, :owner)
 
       @measurements = Concurrent::Map.new
       @last_activity = Concurrent::AtomicReference.new(Process.clock_gettime(Process::CLOCK_MONOTONIC))
-      @monitor_starters = Concurrent::Map.new
-      @last_start_attempts = Concurrent::Map.new
       @open_connections = Concurrent::Map.new
 
       class << self
         # Stores the response time measured for a host.
-        # @param host_name [String] the host's name
+        # @param host_name [String] the host's URL (HostInfo#url)
         # @param response_time_ms [Float] the mean round trip time in milliseconds
         # @param ttl_sec [Numeric] how long the measurement may be used
         # @param owner [Object, nil] the monitor recording it, so that only it can remove it
@@ -93,35 +91,12 @@ module AwsAdvancedRubyDriverWrapper
           now - @last_activity.get
         end
 
-        # Registers how to start a cluster's monitor, replacing any earlier registration, so that a selection can start
-        # one that exited or failed (see #select_host).
-        # @param cluster_id [String] the cluster the monitor measures
-        # @param starter [#call] starts the monitor if it is not running, and must not raise
-        def register_monitor_starter(cluster_id, starter)
-          @monitor_starters[cluster_id] = starter
-        end
-
-        # Starts the cluster's monitor if a plugin registered a way to and it is not running. Attempts are at least
-        # MONITOR_START_RETRY_SEC apart per cluster.
-        # @param cluster_id [String]
-        def start_monitor(cluster_id)
-          starter = @monitor_starters[cluster_id]
-          return if starter.nil?
-
-          current = now
-          last = @last_start_attempts[cluster_id]
-          return if last && current - last < MONITOR_START_RETRY_SEC
-
-          @last_start_attempts[cluster_id] = current
-          starter.call
-        end
-
         # Records that a connection using the plugin is open, which keeps the cluster's monitor running: a pooled
         # application may go hours without selecting a host and still needs measurements at failover.
         # @param cluster_id [String]
         # @param token [Object] identifies the connection; recording it again changes nothing
         def connection_opened(cluster_id, token)
-          (@open_connections[cluster_id] ||= Concurrent::Map.new)[token] = true
+          @open_connections.compute_if_absent(cluster_id) { Concurrent::Map.new }[token] = true
         end
 
         # Records that a connection is closed, or has been garbage collected.
@@ -136,10 +111,9 @@ module AwsAdvancedRubyDriverWrapper
         end
 
         # Forgets what a forked child inherited: measurements from monitors whose threads did not survive, and open
-        # connections (the child's own register again). Starters are kept, so the child's first selection starts a monitor.
+        # connections (the child's own register again); the child's first connection starts a monitor.
         def release_after_fork
           @measurements.clear
-          @last_start_attempts.clear
           @open_connections.clear
           touch
         end
@@ -147,8 +121,6 @@ module AwsAdvancedRubyDriverWrapper
         # Forgets everything recorded and restarts the idle clock.
         def clear_cache
           @measurements.clear
-          @monitor_starters.clear
-          @last_start_attempts.clear
           @open_connections.clear
           touch
         end
@@ -193,7 +165,7 @@ module AwsAdvancedRubyDriverWrapper
           next unless (role.nil? || host.role == role) && host.availability == HostAvailability::AVAILABLE
 
           eligible << host
-          response_time = self.class.response_time_ms(host.host)
+          response_time = self.class.response_time_ms(host.url)
           next if response_time.nil? || (fastest_ms && response_time > fastest_ms)
 
           if fastest_ms.nil? || response_time < fastest_ms
@@ -202,10 +174,6 @@ module AwsAdvancedRubyDriverWrapper
           end
           fastest << host
         end
-
-        # Nothing measured also means the monitor exited or never started. Restart it after the touch above, so it does
-        # not see the idle period that ended it.
-        self.class.start_monitor(PropertyDefinition::CLUSTER_ID.get_string(props)) if fastest.empty? && !eligible.empty? && !props.nil?
 
         fastest.empty? ? eligible.sample : fastest.sample
       end

@@ -18,8 +18,9 @@ module AwsAdvancedRubyDriverWrapper
   module Utils
     module Events
       # Event signaling that the host list of a cluster changed: a host joined or left the topology, or a host's role
-      # or other details changed. Published by HostService, which is also where Java's notifyNodeListChanged is
-      # raised. Immediate delivery, so a subscriber must only do cheap work in process_event.
+      # or other details changed. Published by HostService whenever it replaces its host list, which includes a new
+      # connection's first refresh, so it does not mean the cluster's topology changed. Immediate delivery, so a
+      # subscriber must only do cheap work in process_event.
       HostListChangedEvent = Data.define(:cluster_id) do
         def immediate_delivery? = true
       end

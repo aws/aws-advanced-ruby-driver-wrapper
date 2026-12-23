@@ -96,7 +96,8 @@ module AwsAdvancedRubyDriverWrapper
         driver_props[:connect_timeout] ||= DEFAULT_MONITORING_TIMEOUT_SEC
       end
 
-      # mysql2 and trilogy both pass read_timeout to the server connection and enforce it.
+      # mysql2 and trilogy both pass read_timeout to the server connection and enforce it. mysql2 takes whole seconds and
+      # truncates a fraction, so 0.5 becomes 0, which means no timeout.
       def query_timeout_property
         %i[driver_props read_timeout]
       end

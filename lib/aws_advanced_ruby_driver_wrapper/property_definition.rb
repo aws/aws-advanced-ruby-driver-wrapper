@@ -181,8 +181,9 @@ module AwsAdvancedRubyDriverWrapper
     FASTEST_RESPONSE_MEASUREMENT_TIMEOUT_SEC = WrapperProperty.new(
       :fastest_response_measurement_timeout_sec,
       'Timeout in seconds for one response time measurement round trip. A shorter read_timeout (MySQL drivers) or ' \
-      'pg_query_timeout_sec (PostgreSQL) set on the connection itself is kept. 0 sets none, leaving the ' \
-      'connection\'s own timeouts or the 5-second monitoring default.',
+      'pg_query_timeout_sec (PostgreSQL) set on the connection itself is kept. The MySQL drivers ' \
+      'take whole seconds, so a fraction is rounded up (0.5 becomes 1). 0 sets none, leaving the connection\'s own ' \
+      'timeouts or the 5-second monitoring default.',
       default_value: 10.0, type: Float, validator: NON_NEGATIVE_FLOAT
     )
     # -- Failover --

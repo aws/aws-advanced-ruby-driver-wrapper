@@ -126,6 +126,37 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::FastestResponse::FastestRe
       end
     end
 
+    context 'with a fractional measurement timeout on a non-PostgreSQL driver' do
+      before { props[:fastest_response_measurement_timeout_sec] = 0.5 }
+
+      it 'rounds the read timeout up to a whole second, since the driver would truncate it to none' do
+        expect(settings.driver_props[:read_timeout]).to eq(1)
+      end
+
+      it 'sizes the measurement deadline on the rounded timeout' do
+        expect(settings.timeout_sec).to eq(1)
+      end
+    end
+
+    context 'with a fractional read_timeout inherited from the connection on a non-PostgreSQL driver' do
+      before { driver_props[:read_timeout] = 0.5 }
+
+      it 'rounds it up too, since the driver would truncate it to none' do
+        expect(settings.driver_props[:read_timeout]).to eq(1)
+      end
+    end
+
+    context 'with a fractional measurement timeout on a PostgreSQL driver' do
+      before do
+        allow(driver_dialect).to receive(:query_timeout_property).and_return(%i[wrapper_props pg_query_timeout_sec])
+        props[:fastest_response_measurement_timeout_sec] = 0.5
+      end
+
+      it 'keeps the fraction' do
+        expect(settings.wrapper_props[:pg_query_timeout_sec]).to eq(0.5)
+      end
+    end
+
     context 'with a measurement timeout of zero on a non-PostgreSQL driver' do
       before { props[:fastest_response_measurement_timeout_sec] = 0 }
 
@@ -314,24 +345,6 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::FastestResponse::FastestRe
         release.call(0)
 
         expect(selector.connections_open?('cluster-1')).to be(false)
-      end
-    end
-
-    context 'when host selection finds nothing measured' do
-      it 'registers a starter so that host selection restarts the monitor of its cluster' do
-        plugin
-
-        selector.start_monitor('cluster-1')
-
-        expect(monitor_class).to have_received(:ensure_monitor).with(service_container, 'cluster-1', settings).once
-      end
-
-      it 'registers nothing for other clusters' do
-        plugin
-
-        selector.start_monitor('cluster-2')
-
-        expect(monitor_class).not_to have_received(:ensure_monitor)
       end
     end
 

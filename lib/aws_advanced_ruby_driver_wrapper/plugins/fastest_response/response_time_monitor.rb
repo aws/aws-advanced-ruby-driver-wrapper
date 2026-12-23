@@ -22,6 +22,7 @@ require_relative '../../monitoring/monitor'
 require_relative '../../monitoring/monitor_connection'
 require_relative '../../monitoring/monitor_state'
 require_relative '../../utils/events/host_list_changed_event'
+require_relative '../../utils/events/monitor_reset_event'
 
 module AwsAdvancedRubyDriverWrapper
   module Plugins
@@ -31,14 +32,19 @@ module AwsAdvancedRubyDriverWrapper
       #
       # Each cycle it reads the host list, releases what it holds for hosts that left, and starts a measurement of every
       # host that is not still being measured, on the shared IO pool. Measurements publish their own results and are not
-      # joined, so a slow host never delays the others. A HostListChangedEvent for the cluster starts the next cycle early.
+      # joined, so a slow host never delays the others. A HostListChangedEvent for the cluster starts a cycle early, which
+      # measures only the hosts not measured before: the event also fires whenever a new connection reads its first host
+      # list, so measuring every host each time would make the probe rate follow the connection rate. Every host is
+      # measured once per interval regardless. A MonitorResetEvent (published after a blue/green switchover) makes the
+      # monitor drop its connection to each host the event names and measure the host again, because the connection may
+      # now lead to a different server.
       #
       # A measurement is the mean of NUM_OF_MEASURES round trips in milliseconds, on a monitoring connection kept from
       # cycle to cycle until a probe fails; a failed probe removes the measurement. One that overruns its deadline is
       # abandoned.
       #
       # The monitor exits after IDLE_EXIT_SEC (at least twice the interval) without use of the strategy or plugin and
-      # without an open plugin connection. Host selection starts it again.
+      # without an open plugin connection. The next connection that uses the plugin starts it again.
       class ResponseTimeMonitor < Monitoring::Monitor
         include Logging
 
@@ -50,6 +56,8 @@ module AwsAdvancedRubyDriverWrapper
         # A measurement running longer than this, at least, stops its host being ranked on its previous result.
         MIN_STALE_AFTER_SEC = 10.0
         PROBE_SQL = 'SELECT 1'
+        DEAD_STATES = [Monitoring::MonitorState::STOPPED, Monitoring::MonitorState::ERROR].freeze
+        SUBSCRIBED_EVENTS = Set[Utils::Events::HostListChangedEvent, Utils::Events::MonitorResetEvent].freeze
 
         # Serialises replacing a stopped monitor, so that two threads cannot each replace the other's.
         RESTART_LOCK = Mutex.new
@@ -85,7 +93,7 @@ module AwsAdvancedRubyDriverWrapper
         end
 
         def self.dead?(monitor)
-          [Monitoring::MonitorState::STOPPED, Monitoring::MonitorState::ERROR].include?(monitor&.state)
+          DEAD_STATES.include?(monitor&.state)
         end
         private_class_method :dead?
 
@@ -102,6 +110,9 @@ module AwsAdvancedRubyDriverWrapper
           @wake_lock = Mutex.new
           @wake = ConditionVariable.new
           @wake_requested = false
+          @reset_hosts = Concurrent::Set.new
+          @started = Concurrent::Map.new
+          @next_full_cycle_at = nil
         end
 
         def stop
@@ -111,10 +122,14 @@ module AwsAdvancedRubyDriverWrapper
           super
         end
 
-        # Starts the next cycle now if the cluster's host list changed.
-        # @param event [Utils::Events::HostListChangedEvent]
+        # Starts the next cycle now when the cluster's host list changed or its monitors were reset. Does no more than
+        # note which hosts to reset, since events are delivered on the publisher's thread.
+        # @param event [Utils::Events::HostListChangedEvent, Utils::Events::MonitorResetEvent]
         def process_event(event)
-          wake if event.cluster_id == @cluster_id
+          return unless event.cluster_id == @cluster_id
+
+          event.endpoints.each { |endpoint| @reset_hosts << endpoint.to_s.downcase } if event.is_a?(Utils::Events::MonitorResetEvent)
+          wake
         end
 
         def close
@@ -131,23 +146,25 @@ module AwsAdvancedRubyDriverWrapper
         def monitor
           logger.debug { "[#{@cluster_id}] Started response time monitor" }
           @closed.make_false
-          @service_container.event_publisher.subscribe(self, Set[Utils::Events::HostListChangedEvent])
+          @service_container.event_publisher.subscribe(self, SUBSCRIBED_EVENTS)
           until stopped?
             update_activity
             break if idle?
 
             keep_registered
+            full = full_cycle_due?
             hosts = current_hosts
             # No host list, or an empty one (a cluster always has a writer), means the topology could not be read: skip
             # the cycle and keep what is held.
             unless hosts.nil? || hosts.empty?
               track_hosts(hosts)
-              measure_all(hosts)
+              apply_resets
+              measure_all(hosts, full:)
             end
             wait_for_next_cycle
           end
         ensure
-          @service_container.event_publisher.unsubscribe(self, Set[Utils::Events::HostListChangedEvent])
+          @service_container.event_publisher.unsubscribe(self, SUBSCRIBED_EVENTS)
           # Closed first, so a measurement still running publishes nothing and closes its own connection when it ends.
           @closed.make_true
           @members.clear
@@ -155,6 +172,16 @@ module AwsAdvancedRubyDriverWrapper
           release_gauges(@gauges.keys)
           close
           logger.debug { "[#{@cluster_id}] Stopped response time monitor" }
+        end
+
+        # Starts a full cycle when the interval since the last one has passed, and schedules the next. Any other cycle
+        # was started early by an event.
+        def full_cycle_due?
+          now = monotonic_time
+          return false unless @next_full_cycle_at.nil? || now >= @next_full_cycle_at
+
+          @next_full_cycle_at = now + @settings.interval_sec
+          true
         end
 
         def idle_exit_sec
@@ -186,9 +213,10 @@ module AwsAdvancedRubyDriverWrapper
         # Makes +hosts+ the members and releases what is held for hosts that left. Members are updated first, so a
         # measurement of a departed host that ends meanwhile removes itself (see #publish).
         def track_hosts(hosts)
-          names = hosts.to_set(&:host)
+          names = hosts.to_set(&:url)
           @members.each_key { |name| @members.delete(name) unless names.include?(name) }
-          names.each { |name| @members[name] = true }
+          @started.each_key { |name| @started.delete(name) unless names.include?(name) }
+          hosts.each { |host| @members[host.url] = host }
 
           @connections.each_key do |name|
             next if names.include?(name)
@@ -199,26 +227,55 @@ module AwsAdvancedRubyDriverWrapper
           release_gauges(@gauges.keys.reject { |name| names.include?(name) })
         end
 
-        def measure_all(hosts)
+        # Drops the connection and measurement of every member a MonitorResetEvent named, so the next measurement opens a
+        # new connection to whatever the host name leads to now. A host being measured is left until its measurement ends,
+        # and reset in a later cycle.
+        def apply_resets
+          return if @reset_hosts.empty?
+
+          requested = @reset_hosts.to_a
+          members = @members.each_pair.group_by { |_url, host| host.host.downcase }
+          (requested - members.keys).each { |endpoint| @reset_hosts.delete(endpoint) }
+          (requested & members.keys).each do |endpoint|
+            urls = members[endpoint].map(&:first)
+            next if urls.any? { |url| measuring?(url) }
+
+            @reset_hosts.delete(endpoint)
+            urls.each { |url| reset_host(url) }
+          end
+        end
+
+        def reset_host(url)
+          @started.delete(url)
+          close_connection(url)
+          Host::FastestResponseSelector.remove(url, owner: self)
+          logger.debug { "[#{url}] Reset the monitoring connection after a monitor reset" }
+        end
+
+        # @param full [Boolean] true to measure every host, false to measure only the hosts not measured before
+        def measure_all(hosts, full: true)
           register_gauges(hosts)
           abandon_overdue
-          start_measurements(hosts)
+          start_measurements(hosts, full:)
         end
 
         # Starts a measurement of every host not still being measured, so a connection is never used by two threads. A
         # measurement running for over stale_after_sec removes its host's previous result, so the host ranks after the
         # measured ones until the measurement ends.
-        def start_measurements(hosts)
+        def start_measurements(hosts, full: true)
           @pending.each_pair { |name, pending| @pending.delete(name) if pending.future.resolved? }
           hosts.each do |host|
-            pending = @pending[host.host]
+            next if !full && @started.key?(host.url)
+
+            pending = @pending[host.url]
             if pending
-              Host::FastestResponseSelector.remove(host.host, owner: self) if monotonic_time - pending.started_at > stale_after_sec
+              Host::FastestResponseSelector.remove(host.url, owner: self) if monotonic_time - pending.started_at > stale_after_sec
               next
             end
 
+            @started[host.url] = true
             future = Concurrent::Promises.future_on(:io, host) { |measured| measure_and_publish(measured) }
-            @pending[host.host] = Pending.new(future, monotonic_time, false)
+            @pending[host.url] = Pending.new(future, monotonic_time, false)
           end
         end
 
@@ -228,14 +285,14 @@ module AwsAdvancedRubyDriverWrapper
 
         # @return [Boolean] whether the host's running measurement was abandoned, so its result must not be used
         def abandoned?(host)
-          @pending[host.host]&.abandoned == true
+          @pending[host.url]&.abandoned == true
         end
 
         # A measurement can outlive the monitor, so it closes its own connection if the monitor has retired.
         def measure_and_publish(host)
           publish(host, measure(host))
         ensure
-          @connections.delete(host.host)&.close if retired?
+          @connections.delete(host.url)&.close if retired?
         end
 
         # Closes the host's connection unless a measurement is using it; that one closes it when it ends, or the next
@@ -273,7 +330,7 @@ module AwsAdvancedRubyDriverWrapper
         # checked again after recording: a release between the first check and the write found nothing to remove, so
         # the measurement removes itself. A selection can see it in between, for as long as a map write.
         def publish(host, mean_ms)
-          name = host.host
+          name = host.url
           if mean_ms.nil? || abandoned?(host) || !current_member?(name)
             Host::FastestResponseSelector.remove(name, owner: self)
             return
@@ -316,9 +373,19 @@ module AwsAdvancedRubyDriverWrapper
           end
           durations.sum / durations.size
         rescue StandardError => e
-          logger.debug { "[#{host.host}] Response time measurement failed: #{e.message}" }
-          @connections.delete(host.host)&.close
+          logger.debug { "[#{host.url}] Response time measurement failed: #{e.message}" }
+          @connections.delete(host.url)&.close
           nil
+        ensure
+          close_abandoned(connection) if connection && abandoned?(host)
+        end
+
+        # The monitor dropped an abandoned connection while this thread was still inside a query on it, so no one else
+        # holds it. Now that the call has returned, this thread is its only user and closes it.
+        def close_abandoned(connection)
+          @service_container.dialect_service.driver_dialect.close_connection(connection)
+        rescue StandardError => e
+          logger.debug { "Failed to close an abandoned monitoring connection: #{e.message}" }
         end
 
         # @return [Float] the duration of one round trip, in milliseconds
@@ -334,28 +401,28 @@ module AwsAdvancedRubyDriverWrapper
         def open_connection(host)
           return nil if retired?
 
-          holder = @connections.compute_if_absent(host.host) do
+          holder = @connections.compute_if_absent(host.url) do
             Monitoring::MonitorConnection.new(@service_container.dialect_service.driver_dialect)
           end
           connection = holder.get
           return connection if !connection.nil? && !@service_container.dialect_service.driver_dialect.closed?(connection)
 
-          logger.debug { "[#{host.host}] Opening a monitoring connection" }
+          logger.debug { "[#{host.url}] Opening a monitoring connection" }
           connection = @service_container.plugin_manager.internal_connect(
             host, @settings.driver_props.dup, @settings.wrapper_props, false
           )
           holder.set(connection)
           connection
         rescue StandardError => e
-          logger.debug { "[#{host.host}] Failed to open a monitoring connection: #{e.message}" }
+          logger.debug { "[#{host.url}] Failed to open a monitoring connection: #{e.message}" }
           nil
         end
 
         def register_gauges(hosts)
           hosts.each do |host|
-            next if @gauges.key?(host.host)
+            next if @gauges.key?(host.url)
 
-            host_name = host.host
+            host_name = host.url
             @gauges[host_name] = @service_container.telemetry_factory.create_gauge("frt.response.time.#{host.id || host_name}") do
               Host::FastestResponseSelector.response_time_ms(host_name) || -1
             end
@@ -378,10 +445,11 @@ module AwsAdvancedRubyDriverWrapper
           end
         end
 
-        # Waits out the interval, ending early on a wake-up, including one that arrived during the cycle.
+        # Waits until the next full cycle is due, ending early on a wake-up, including one that arrived during the cycle.
         def wait_for_next_cycle
           @wake_lock.synchronize do
-            @wake.wait(@wake_lock, @settings.interval_sec) unless stopped? || @wake_requested
+            remaining = @next_full_cycle_at ? @next_full_cycle_at - monotonic_time : @settings.interval_sec
+            @wake.wait(@wake_lock, remaining) unless stopped? || @wake_requested || remaining <= 0
             @wake_requested = false
           end
         end

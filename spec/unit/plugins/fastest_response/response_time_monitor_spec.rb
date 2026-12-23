@@ -156,7 +156,7 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::FastestResponse::ResponseT
         monitor.send(:measure, host_info)
 
         expect(driver_dialect).to have_received(:close_connection).with(connection)
-        expect(monitor.instance_variable_get(:@connections).key?('reader-1')).to be(false)
+        expect(monitor.instance_variable_get(:@connections).key?('reader-1:5432/')).to be(false)
       end
     end
 
@@ -249,8 +249,8 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::FastestResponse::ResponseT
 
         run_cycle(monitor, [host_info, other_host])
 
-        expect(selector).to have_received(:record).with('reader-1', 3.0, ttl_sec: 90.0, owner: monitor)
-        expect(selector).to have_received(:record).with('reader-2', 7.5, ttl_sec: 90.0, owner: monitor)
+        expect(selector).to have_received(:record).with('reader-1:5432/', 3.0, ttl_sec: 90.0, owner: monitor)
+        expect(selector).to have_received(:record).with('reader-2:5432/', 7.5, ttl_sec: 90.0, owner: monitor)
       end
     end
 
@@ -261,34 +261,34 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::FastestResponse::ResponseT
 
         monitor.send(:track_hosts, [host_info, other_host])
         Timeout.timeout(5) { monitor.send(:measure_all, [host_info, other_host]) } # returns although reader-2 is blocked
-        monitor.instance_variable_get(:@pending)['reader-1'].future.wait(5)
+        monitor.instance_variable_get(:@pending)['reader-1:5432/'].future.wait(5)
 
-        expect([selector.response_time_ms('reader-1'), selector.response_time_ms('reader-2')]).to eq([3.0, nil])
+        expect([selector.response_time_ms('reader-1:5432/'), selector.response_time_ms('reader-2:5432/')]).to eq([3.0, nil])
         gate << 9.0
-        monitor.instance_variable_get(:@pending)['reader-2'].future.wait(5)
-        expect(selector.response_time_ms('reader-2')).to eq(9.0)
+        monitor.instance_variable_get(:@pending)['reader-2:5432/'].future.wait(5)
+        expect(selector.response_time_ms('reader-2:5432/')).to eq(9.0)
       end
     end
 
     context 'when a host could not be measured' do
       it 'removes its measurement and keeps the others' do
-        selector.record('reader-1', 1.0, ttl_sec: 60, owner: monitor)
+        selector.record('reader-1:5432/', 1.0, ttl_sec: 60, owner: monitor)
         means['reader-1'] = nil
 
         run_cycle(monitor, [host_info, other_host])
 
-        expect([selector.response_time_ms('reader-1'), selector.response_time_ms('reader-2')]).to eq([nil, 7.5])
+        expect([selector.response_time_ms('reader-1:5432/'), selector.response_time_ms('reader-2:5432/')]).to eq([nil, 7.5])
       end
     end
 
     context 'when a replacement monitor has published a measurement since' do
       it "does not remove the replacement monitor's measurement" do
-        selector.record('reader-1', 2.0, ttl_sec: 60, owner: Object.new)
+        selector.record('reader-1:5432/', 2.0, ttl_sec: 60, owner: Object.new)
         means['reader-1'] = nil
 
         run_cycle(monitor, [host_info, other_host])
 
-        expect(selector.response_time_ms('reader-1')).to eq(2.0)
+        expect(selector.response_time_ms('reader-1:5432/')).to eq(2.0)
       end
     end
 
@@ -300,7 +300,7 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::FastestResponse::ResponseT
 
         2.times { monitor.send(:measure_all, [host_info]) }
         gate << 1.0
-        monitor.instance_variable_get(:@pending)['reader-1'].future.wait(5)
+        monitor.instance_variable_get(:@pending)['reader-1:5432/'].future.wait(5)
 
         expect(monitor).to have_received(:measure).once
       end
@@ -315,9 +315,9 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::FastestResponse::ResponseT
 
         monitor.send(:track_hosts, [other_host])
         gate << 1.0
-        monitor.instance_variable_get(:@pending)['reader-1'].future.wait(5)
+        monitor.instance_variable_get(:@pending)['reader-1:5432/'].future.wait(5)
 
-        expect(selector.response_time_ms('reader-1')).to be_nil
+        expect(selector.response_time_ms('reader-1:5432/')).to be_nil
       end
     end
 
@@ -330,9 +330,9 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::FastestResponse::ResponseT
 
         monitor.stop
         gate << 1.0
-        monitor.instance_variable_get(:@pending)['reader-1'].future.wait(5)
+        monitor.instance_variable_get(:@pending)['reader-1:5432/'].future.wait(5)
 
-        expect(selector.response_time_ms('reader-1')).to be_nil
+        expect(selector.response_time_ms('reader-1:5432/')).to be_nil
       end
     end
 
@@ -348,10 +348,10 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::FastestResponse::ResponseT
 
         monitor.stop
         gate << :go
-        monitor.instance_variable_get(:@pending)['reader-1'].future.wait(5)
+        monitor.instance_variable_get(:@pending)['reader-1:5432/'].future.wait(5)
 
         expect(plugin_manager).not_to have_received(:internal_connect)
-        expect(selector.response_time_ms('reader-1')).to be_nil
+        expect(selector.response_time_ms('reader-1:5432/')).to be_nil
       end
 
       it 'closes the connection it had opened when the measurement ends' do
@@ -361,10 +361,10 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::FastestResponse::ResponseT
 
         monitor.instance_variable_get(:@closed).make_true
         gate << 1.0
-        monitor.instance_variable_get(:@pending)['reader-1'].future.wait(5)
+        monitor.instance_variable_get(:@pending)['reader-1:5432/'].future.wait(5)
 
         expect(driver_dialect).to have_received(:close_connection).with(connection)
-        expect(monitor.instance_variable_get(:@connections).key?('reader-1')).to be(false)
+        expect(monitor.instance_variable_get(:@connections).key?('reader-1:5432/')).to be(false)
       end
     end
 
@@ -373,8 +373,8 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::FastestResponse::ResponseT
         gate = Queue.new
         allow(monitor).to receive(:measure) { |_host| gate.pop }
         holder = AwsAdvancedRubyDriverWrapper::Monitoring::MonitorConnection.new(driver_dialect).tap { |h| h.set(connection) }
-        monitor.instance_variable_get(:@connections)['reader-1'] = holder
-        selector.record('reader-1', 1.0, ttl_sec: 60, owner: monitor)
+        monitor.instance_variable_get(:@connections)['reader-1:5432/'] = holder
+        selector.record('reader-1:5432/', 1.0, ttl_sec: 60, owner: monitor)
         monitor.send(:track_hosts, [host_info])
         monitor.send(:measure_all, [host_info])
         allow(monitor).to receive(:monotonic_time).and_return(Process.clock_gettime(Process::CLOCK_MONOTONIC) + 100)
@@ -382,7 +382,7 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::FastestResponse::ResponseT
         2.times { monitor.send(:measure_all, [host_info]) }
 
         expect(driver_dialect).to have_received(:abandon_connection).with(connection).once
-        expect(selector.response_time_ms('reader-1')).to be_nil
+        expect(selector.response_time_ms('reader-1:5432/')).to be_nil
         gate << 1.0
       end
     end
@@ -393,7 +393,7 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::FastestResponse::ResponseT
 
       before do
         allow(monitor).to receive(:measure) { |_host| gate.pop }
-        selector.record('reader-1', 1.0, ttl_sec: 600, owner: monitor)
+        selector.record('reader-1:5432/', 1.0, ttl_sec: 600, owner: monitor)
         monitor.send(:track_hosts, [host_info])
         monitor.send(:measure_all, [host_info])
       end
@@ -405,7 +405,7 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::FastestResponse::ResponseT
 
         monitor.send(:measure_all, [host_info])
 
-        expect(selector.response_time_ms('reader-1')).to eq(1.0)
+        expect(selector.response_time_ms('reader-1:5432/')).to eq(1.0)
       end
 
       it 'stops ranking the host on its last measurement once it has run longer than the interval' do
@@ -413,7 +413,7 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::FastestResponse::ResponseT
 
         monitor.send(:measure_all, [host_info])
 
-        expect(selector.response_time_ms('reader-1')).to be_nil
+        expect(selector.response_time_ms('reader-1:5432/')).to be_nil
       end
     end
 
@@ -423,18 +423,18 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::FastestResponse::ResponseT
         short_monitor = described_class.new(service_container, 'cluster-1', short)
         gate = Queue.new
         allow(short_monitor).to receive(:measure) { |_host| gate.pop }
-        selector.record('reader-1', 1.0, ttl_sec: 600, owner: short_monitor)
+        selector.record('reader-1:5432/', 1.0, ttl_sec: 600, owner: short_monitor)
         short_monitor.send(:track_hosts, [host_info])
         short_monitor.send(:measure_all, [host_info])
         now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
 
         allow(short_monitor).to receive(:monotonic_time).and_return(now + 5)
         short_monitor.send(:measure_all, [host_info])
-        kept = selector.response_time_ms('reader-1')
+        kept = selector.response_time_ms('reader-1:5432/')
         allow(short_monitor).to receive(:monotonic_time).and_return(now + 11)
         short_monitor.send(:measure_all, [host_info])
 
-        expect([kept, selector.response_time_ms('reader-1')]).to eq([1.0, nil])
+        expect([kept, selector.response_time_ms('reader-1:5432/')]).to eq([1.0, nil])
         gate << 2.0
       end
     end
@@ -454,10 +454,48 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::FastestResponse::ResponseT
         monitor.send(:measure_all, [host_info])
 
         gate << :go
-        monitor.instance_variable_get(:@pending)['reader-1'].future.wait(5)
+        monitor.instance_variable_get(:@pending)['reader-1:5432/'].future.wait(5)
 
         expect(monitor).not_to have_received(:probe)
-        expect(selector.response_time_ms('reader-1')).to be_nil
+        expect(selector.response_time_ms('reader-1:5432/')).to be_nil
+      end
+
+      it 'closes the connection it was using, which no one else holds' do
+        gate = Queue.new
+        allow(monitor).to receive(:measure).and_call_original
+        allow(monitor).to receive(:probe) { 1.0 }
+        allow(monitor).to receive(:open_connection) do |_host|
+          gate.pop
+          connection
+        end
+        monitor.send(:track_hosts, [host_info])
+        monitor.send(:measure_all, [host_info])
+        allow(monitor).to receive(:monotonic_time).and_return(Process.clock_gettime(Process::CLOCK_MONOTONIC) + 100)
+        monitor.send(:measure_all, [host_info])
+
+        gate << :go
+        monitor.instance_variable_get(:@pending)['reader-1:5432/'].future.wait(5)
+
+        expect(driver_dialect).to have_received(:close_connection).with(connection).once
+      end
+
+      it 'does not fail the measurement when closing it raises' do
+        allow(driver_dialect).to receive(:close_connection).and_raise(StandardError, 'already closed')
+        monitor.send(:track_hosts, [host_info])
+        pending = described_class.const_get(:Pending).new(nil, 0, true)
+        monitor.instance_variable_get(:@pending)['reader-1:5432/'] = pending
+
+        expect { monitor.send(:close_abandoned, connection) }.not_to raise_error
+      end
+    end
+
+    context 'when a measurement that was not given up on ends' do
+      it 'leaves its connection open for the next cycle' do
+        monitor.send(:track_hosts, [host_info])
+        monitor.send(:measure_all, [host_info])
+        monitor.instance_variable_get(:@pending)['reader-1:5432/'].future.wait(5)
+
+        expect(driver_dialect).not_to have_received(:close_connection)
       end
     end
 
@@ -470,7 +508,7 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::FastestResponse::ResponseT
         monitor.send(:measure_all, [host_info])
 
         expect(driver_dialect).not_to have_received(:abandon_connection)
-        expect(monitor.instance_variable_get(:@connections).key?('reader-1')).to be(true)
+        expect(monitor.instance_variable_get(:@connections).key?('reader-1:5432/')).to be(true)
         gate << 1.0
       end
     end
@@ -520,7 +558,7 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::FastestResponse::ResponseT
     context 'when a host has left the topology' do
       before do
         monitor.send(:measure, other_host)
-        selector.record('reader-2', 1.0, ttl_sec: 60, owner: monitor)
+        selector.record('reader-2:5432/', 1.0, ttl_sec: 60, owner: monitor)
         monitor.send(:track_hosts, [host_info])
       end
 
@@ -529,7 +567,7 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::FastestResponse::ResponseT
       end
 
       it 'removes its measurement' do
-        expect(selector.response_time_ms('reader-2')).to be_nil
+        expect(selector.response_time_ms('reader-2:5432/')).to be_nil
       end
     end
 
@@ -543,11 +581,11 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::FastestResponse::ResponseT
         expect(driver_dialect).not_to have_received(:close_connection)
 
         gate << 1.0
-        monitor.instance_variable_get(:@pending)['reader-2'].future.wait(5)
+        monitor.instance_variable_get(:@pending)['reader-2:5432/'].future.wait(5)
         monitor.send(:track_hosts, [host_info])
 
         expect(driver_dialect).to have_received(:close_connection).with(connection).once
-        expect(monitor.instance_variable_get(:@connections).key?('reader-2')).to be(false)
+        expect(monitor.instance_variable_get(:@connections).key?('reader-2:5432/')).to be(false)
       end
     end
 
@@ -556,7 +594,7 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::FastestResponse::ResponseT
         monitor.send(:track_hosts, [host_info, other_host])
         monitor.send(:track_hosts, [other_host])
 
-        expect(monitor.instance_variable_get(:@members).keys).to eq(['reader-2'])
+        expect(monitor.instance_variable_get(:@members).keys).to eq(['reader-2:5432/'])
       end
     end
   end
@@ -583,7 +621,7 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::FastestResponse::ResponseT
 
         monitor.send(:publish, host_info, 4.0)
 
-        expect(selector.response_time_ms('reader-1')).to be_nil
+        expect(selector.response_time_ms('reader-1:5432/')).to be_nil
       end
     end
   end
@@ -663,7 +701,7 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::FastestResponse::ResponseT
         monitor.send(:monitor)
 
         expect(host_list_provider).to have_received(:refresh).once
-        expect(monitor).to have_received(:measure_all).with([host_info, other_host]).once
+        expect(monitor).to have_received(:measure_all).with([host_info, other_host], full: true).once
         expect(host_service).not_to have_received(:refresh_host_list)
       end
     end
@@ -674,7 +712,7 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::FastestResponse::ResponseT
 
         monitor.send(:monitor)
 
-        expect(monitor).to have_received(:measure_all).with([host_info]).once
+        expect(monitor).to have_received(:measure_all).with([host_info], full: true).once
       end
     end
 
@@ -730,12 +768,12 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::FastestResponse::ResponseT
 
     context 'when the monitor exits' do
       it 'removes only the measurements it recorded' do
-        selector.record('reader-1', 1.0, ttl_sec: 60, owner: monitor)
-        selector.record('reader-2', 2.0, ttl_sec: 60, owner: Object.new)
+        selector.record('reader-1:5432/', 1.0, ttl_sec: 60, owner: monitor)
+        selector.record('reader-2:5432/', 2.0, ttl_sec: 60, owner: Object.new)
 
         monitor.send(:monitor)
 
-        expect([selector.response_time_ms('reader-1'), selector.response_time_ms('reader-2')]).to eq([nil, 2.0])
+        expect([selector.response_time_ms('reader-1:5432/'), selector.response_time_ms('reader-2:5432/')]).to eq([nil, 2.0])
       end
 
       it 'closes its monitoring connections' do
@@ -762,13 +800,15 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::FastestResponse::ResponseT
     end
 
     context 'when it runs' do
-      let(:event_class) { AwsAdvancedRubyDriverWrapper::Utils::Events::HostListChangedEvent }
+      let(:events) do
+        Set[AwsAdvancedRubyDriverWrapper::Utils::Events::HostListChangedEvent, AwsAdvancedRubyDriverWrapper::Utils::Events::MonitorResetEvent]
+      end
 
-      it 'listens for host list changes while it runs and stops listening when it exits' do
+      it 'listens for host list changes and monitor resets while it runs and stops listening when it exits' do
         monitor.send(:monitor)
 
-        expect(event_publisher).to have_received(:subscribe).with(monitor, Set[event_class]).ordered
-        expect(event_publisher).to have_received(:unsubscribe).with(monitor, Set[event_class]).ordered
+        expect(event_publisher).to have_received(:subscribe).with(monitor, events).ordered
+        expect(event_publisher).to have_received(:unsubscribe).with(monitor, events).ordered
       end
     end
   end
@@ -830,6 +870,163 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::FastestResponse::ResponseT
     end
   end
 
+  describe 'an early cycle' do
+    before do
+      allow(monitor).to receive(:measure).and_return(1.0)
+      monitor.send(:track_hosts, [host_info])
+      monitor.send(:measure_all, [host_info])
+      monitor.instance_variable_get(:@pending).each_value { |pending| pending.future.wait(5) }
+    end
+
+    context 'when a host has not been measured before' do
+      it 'measures only that host' do
+        measured = []
+        allow(monitor).to receive(:measure) do |host|
+          measured << host.host
+          1.0
+        end
+        monitor.send(:track_hosts, [host_info, other_host])
+
+        monitor.send(:measure_all, [host_info, other_host], full: false)
+        monitor.instance_variable_get(:@pending).each_value { |pending| pending.future.wait(5) }
+
+        expect(measured).to eq(['reader-2'])
+      end
+    end
+
+    context 'when every host has been measured before' do
+      it 'measures nothing, however often it runs' do
+        3.times { monitor.send(:measure_all, [host_info], full: false) }
+
+        expect(monitor).to have_received(:measure).once
+      end
+    end
+
+    context 'when a host that has been measured before failed to measure' do
+      it 'is not measured again until the next full cycle' do
+        allow(monitor).to receive(:measure).and_return(nil)
+        monitor.send(:measure_all, [host_info], full: true)
+        monitor.instance_variable_get(:@pending).each_value { |pending| pending.future.wait(5) }
+        monitor.send(:measure_all, [host_info], full: false)
+
+        expect(monitor).to have_received(:measure).twice
+      end
+    end
+
+    context 'when a full cycle follows' do
+      it 'measures every host' do
+        monitor.send(:measure_all, [host_info], full: true)
+        monitor.instance_variable_get(:@pending).each_value { |pending| pending.future.wait(5) }
+
+        expect(monitor).to have_received(:measure).twice
+      end
+    end
+
+    context 'when a host left and came back' do
+      it 'is measured again as a new host' do
+        monitor.send(:track_hosts, [other_host])
+        monitor.send(:track_hosts, [host_info, other_host])
+        monitor.send(:measure_all, [host_info], full: false)
+        monitor.instance_variable_get(:@pending).each_value { |pending| pending.future.wait(5) }
+
+        expect(monitor).to have_received(:measure).twice
+      end
+    end
+  end
+
+  describe '#full_cycle_due?' do
+    it 'is true for the first cycle, false until the interval has passed, then true again' do
+      times = [100.0, 110.0, 129.9, 130.0]
+      allow(monitor).to receive(:monotonic_time) { times.shift }
+
+      expect(Array.new(4) { monitor.send(:full_cycle_due?) }).to eq([true, false, false, true])
+    end
+  end
+
+  describe 'a monitor reset' do
+    let(:reset_event_class) { AwsAdvancedRubyDriverWrapper::Utils::Events::MonitorResetEvent }
+
+    def reset_event(cluster_id: 'cluster-1', endpoints: Set['reader-1'])
+      reset_event_class.new(cluster_id:, endpoints:)
+    end
+
+    before do
+      monitor.send(:track_hosts, [host_info, other_host])
+      monitor.send(:measure, host_info)
+      monitor.send(:measure, other_host)
+      selector.record('reader-1:5432/', 1.0, ttl_sec: 60, owner: monitor)
+      selector.record('reader-2:5432/', 2.0, ttl_sec: 60, owner: monitor)
+    end
+
+    context 'when the event names a monitored host' do
+      before do
+        monitor.process_event(reset_event)
+        monitor.send(:apply_resets)
+      end
+
+      it 'closes that host\'s connection and removes its measurement' do
+        expect(driver_dialect).to have_received(:close_connection).with(connection).once
+        expect(monitor.instance_variable_get(:@connections).key?('reader-1:5432/')).to be(false)
+        expect(selector.response_time_ms('reader-1:5432/')).to be_nil
+      end
+
+      it 'leaves the other hosts alone' do
+        expect(monitor.instance_variable_get(:@connections).key?('reader-2:5432/')).to be(true)
+        expect(selector.response_time_ms('reader-2:5432/')).to eq(2.0)
+      end
+
+      it 'requests a new cycle so that the host is measured again' do
+        expect(monitor.instance_variable_get(:@wake_requested)).to be(true)
+      end
+    end
+
+    context 'when the endpoints differ from the host name only in case' do
+      it 'still resets the host' do
+        monitor.process_event(reset_event(endpoints: Set['READER-1']))
+        monitor.send(:apply_resets)
+
+        expect(selector.response_time_ms('reader-1:5432/')).to be_nil
+      end
+    end
+
+    context 'when the event is for another cluster' do
+      it 'changes nothing' do
+        monitor.process_event(reset_event(cluster_id: 'cluster-2'))
+        monitor.send(:apply_resets)
+
+        expect(monitor.instance_variable_get(:@wake_requested)).to be(false)
+        expect(selector.response_time_ms('reader-1:5432/')).to eq(1.0)
+      end
+    end
+
+    context 'when the event names no monitored host' do
+      it 'changes nothing' do
+        monitor.process_event(reset_event(endpoints: Set['unknown-host']))
+        monitor.send(:apply_resets)
+
+        expect(driver_dialect).not_to have_received(:close_connection)
+        expect(selector.response_time_ms('reader-1:5432/')).to eq(1.0)
+      end
+    end
+
+    context 'when the host is being measured' do
+      it 'resets it in a later cycle, once the measurement has ended' do
+        gate = Queue.new
+        start_held_measurement(monitor, host_info, gate)
+
+        monitor.process_event(reset_event)
+        monitor.send(:apply_resets)
+        expect(driver_dialect).not_to have_received(:close_connection)
+
+        gate << 1.0
+        monitor.instance_variable_get(:@pending)['reader-1:5432/'].future.wait(5)
+        monitor.send(:apply_resets)
+
+        expect(monitor.instance_variable_get(:@connections).key?('reader-1:5432/')).to be(false)
+      end
+    end
+  end
+
   describe '#close and #abandon_connections' do
     before { monitor.send(:measure, host_info) }
 
@@ -862,17 +1059,17 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::FastestResponse::ResponseT
         monitor.close
 
         expect(driver_dialect).not_to have_received(:close_connection)
-        expect(monitor.instance_variable_get(:@connections).key?('reader-1')).to be(true)
+        expect(monitor.instance_variable_get(:@connections).key?('reader-1:5432/')).to be(true)
       end
 
       it 'has the measurement close it when it ends, if the monitor has been retired by then' do
         monitor.close
         monitor.instance_variable_get(:@closed).make_true
         gate << 1.0
-        monitor.instance_variable_get(:@pending)['reader-1'].future.wait(5)
+        monitor.instance_variable_get(:@pending)['reader-1:5432/'].future.wait(5)
 
         expect(driver_dialect).to have_received(:close_connection).with(connection).once
-        expect(monitor.instance_variable_get(:@connections).key?('reader-1')).to be(false)
+        expect(monitor.instance_variable_get(:@connections).key?('reader-1:5432/')).to be(false)
       end
     end
 
@@ -882,7 +1079,7 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::FastestResponse::ResponseT
         monitor.send(:track_hosts, [host_info])
         start_held_measurement(monitor, host_info, gate)
         gate << 1.0
-        monitor.instance_variable_get(:@pending)['reader-1'].future.wait(5)
+        monitor.instance_variable_get(:@pending)['reader-1:5432/'].future.wait(5)
 
         monitor.close
 

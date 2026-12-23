@@ -808,8 +808,8 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Services::HostService do
       end
 
       it 'selects the host with the lowest response time' do
-        fastest_response_selector.record('reader-host', 2.0, ttl_sec: 60)
-        fastest_response_selector.record('other-reader', 9.0, ttl_sec: 60)
+        fastest_response_selector.record(reader.url, 2.0, ttl_sec: 60)
+        fastest_response_selector.record(other_reader.url, 9.0, ttl_sec: 60)
 
         result = service.select_host([reader, other_reader], AwsAdvancedRubyDriverWrapper::Host::HostRole::READER, 'fastest_response',
                                      { wrapper_plugins: 'failover,fastest_response' })

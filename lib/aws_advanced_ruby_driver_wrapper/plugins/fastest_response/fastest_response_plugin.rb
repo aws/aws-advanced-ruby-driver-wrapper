@@ -50,11 +50,11 @@ module AwsAdvancedRubyDriverWrapper
             ResponseTimeMonitor::MONITOR_TYPE,
             expiration_timeout_sec: [MIN_MONITOR_EXPIRATION_SEC, 2 * @settings.interval_sec].max
           )
-          Host::FastestResponseSelector.register_monitor_starter(@cluster_id, method(:start_monitor))
         end
 
         # Starts the monitor on every connection, not only the initial one, so a monitor that exited or failed to start
-        # is restarted by the next connect.
+        # is restarted by the next connect. Host selection never starts it: until a connect does, nothing is measured and
+        # the strategy chooses at random.
         def connect(_host_info, _driver_props, _is_initial_connection, pipeline_callable)
           connection = pipeline_callable.call
           register_connection
@@ -77,8 +77,9 @@ module AwsAdvancedRubyDriverWrapper
 
         private
 
-        # An open connection keeps the monitor running. One that is neither closed nor collected, such as one held by a
-        # leaked pool, keeps it running: one thread and at most one connection per host.
+        # An open connection keeps the monitor running until it is closed or garbage collected. A connection that is
+        # leaked, for example by a pool that is never closed, therefore keeps the monitor running indefinitely, at the cost
+        # of one thread and at most one monitoring connection per host.
         def register_connection
           Host::FastestResponseSelector.connection_opened(@cluster_id, @token)
           return if @finalizer_defined
@@ -111,7 +112,7 @@ module AwsAdvancedRubyDriverWrapper
           prefixed_driver.each { |key, value| driver_props[key] = value }
 
           timeout_sec = PropertyDefinition::FASTEST_RESPONSE_MEASUREMENT_TIMEOUT_SEC.get_float(props)
-          apply_timeout(wrapper_props, driver_props, prefixed_wrapper, prefixed_driver, timeout_sec)
+          timeout_sec = apply_timeout(wrapper_props, driver_props, prefixed_wrapper, prefixed_driver, timeout_sec)
           @service_container.dialect_service.driver_dialect.apply_monitoring_defaults(driver_props)
 
           ResponseTimeMonitor::Settings.new(
@@ -123,18 +124,27 @@ module AwsAdvancedRubyDriverWrapper
         end
 
         # Sets the driver's query timeout (see DriverDialect#query_timeout_property) to +timeout_sec+, keeping a shorter
-        # one inherited from the connection. An explicit frt_monitoring_ override wins. 0 sets none.
+        # one inherited from the connection. An explicit frt_monitoring_ override wins. 0 sets none. A driver timeout in
+        # driver_props takes whole seconds (mysql2 truncates a fraction, so 0.5 would become 0, which means none), so it
+        # is rounded up.
+        # @return [Numeric] the timeout a measurement round trip is bounded by, for sizing the measurement deadline
         def apply_timeout(wrapper_props, driver_props, prefixed_wrapper, prefixed_driver, timeout_sec)
-          return unless timeout_sec.positive?
+          return timeout_sec unless timeout_sec.positive?
 
           target, key = @service_container.dialect_service.driver_dialect.query_timeout_property
           if target.nil?
             logger.debug { 'No measurement timeout applied: the driver dialect has no query timeout property' }
-            return
+            return timeout_sec
           end
 
           props, prefixed = target == :wrapper_props ? [wrapper_props, prefixed_wrapper] : [driver_props, prefixed_driver]
-          props[key] = tighter_timeout(props[key], timeout_sec) unless prefixed.key?(key)
+          timeout_sec = timeout_sec.ceil if target == :driver_props
+          unless prefixed.key?(key)
+            applied = tighter_timeout(props[key], timeout_sec)
+            # An inherited fraction is truncated by the driver too (0.5 becomes 0, meaning none), so it is rounded up as well.
+            props[key] = target == :driver_props ? applied.to_f.ceil : applied
+          end
+          timeout_sec
         end
 
         # @param inherited [Numeric, String, nil] the timeout the connection's own props set, if any

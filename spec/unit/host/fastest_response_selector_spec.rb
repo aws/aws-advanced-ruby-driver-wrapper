@@ -40,9 +40,9 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Host::FastestResponseSelector do
   describe '#select_host' do
     context 'when one reader has the lowest response time' do
       it 'returns that reader' do
-        described_class.record('reader-host-1', 9.0, ttl_sec: 60)
-        described_class.record('reader-host-2', 2.5, ttl_sec: 60)
-        described_class.record('reader-host-3', 4.0, ttl_sec: 60)
+        described_class.record('reader-host-1:5432/', 9.0, ttl_sec: 60)
+        described_class.record('reader-host-2:5432/', 2.5, ttl_sec: 60)
+        described_class.record('reader-host-3:5432/', 4.0, ttl_sec: 60)
 
         result = selector.select_host([reader1, reader2, reader3], host_role::READER)
 
@@ -52,8 +52,8 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Host::FastestResponseSelector do
 
     context 'when the response times differ by less than a millisecond' do
       it 'returns the faster host' do
-        described_class.record('reader-host-1', 0.40, ttl_sec: 60)
-        described_class.record('reader-host-2', 0.25, ttl_sec: 60)
+        described_class.record('reader-host-1:5432/', 0.40, ttl_sec: 60)
+        described_class.record('reader-host-2:5432/', 0.25, ttl_sec: 60)
 
         result = selector.select_host([reader1, reader2], host_role::READER)
 
@@ -61,9 +61,21 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Host::FastestResponseSelector do
       end
     end
 
+    context 'when hosts share a name but not a port' do
+      let(:tunnel_a) { host_info_class.new(host: 'localhost', port: 15_432, role: host_role::READER) }
+      let(:tunnel_b) { host_info_class.new(host: 'localhost', port: 25_432, role: host_role::READER) }
+
+      it 'ranks each on its own measurement' do
+        described_class.record(tunnel_a.url, 9.0, ttl_sec: 60)
+        described_class.record(tunnel_b.url, 1.0, ttl_sec: 60)
+
+        expect(selector.select_host([tunnel_a, tunnel_b], host_role::READER)).to eq(tunnel_b)
+      end
+    end
+
     context 'with some hosts unmeasured' do
       it 'prefers a measured host over unmeasured ones' do
-        described_class.record('reader-host-3', 500.0, ttl_sec: 60)
+        described_class.record('reader-host-3:5432/', 500.0, ttl_sec: 60)
 
         result = selector.select_host([reader1, reader2, reader3], host_role::READER)
 
@@ -81,9 +93,9 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Host::FastestResponseSelector do
 
     context 'with exactly tied response times' do
       it 'chooses between the tied hosts at random' do
-        described_class.record('reader-host-1', 3.0, ttl_sec: 60)
-        described_class.record('reader-host-2', 3.0, ttl_sec: 60)
-        described_class.record('reader-host-3', 9.0, ttl_sec: 60)
+        described_class.record('reader-host-1:5432/', 3.0, ttl_sec: 60)
+        described_class.record('reader-host-2:5432/', 3.0, ttl_sec: 60)
+        described_class.record('reader-host-3:5432/', 9.0, ttl_sec: 60)
 
         results = Array.new(60) { selector.select_host([reader1, reader2, reader3], host_role::READER) }
 
@@ -93,8 +105,8 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Host::FastestResponseSelector do
 
     context 'with a measurement that has expired' do
       it 'ignores the stale measurement' do
-        described_class.record('reader-host-1', 1.0, ttl_sec: -1) # already expired
-        described_class.record('reader-host-2', 50.0, ttl_sec: 60)
+        described_class.record('reader-host-1:5432/', 1.0, ttl_sec: -1) # already expired
+        described_class.record('reader-host-2:5432/', 50.0, ttl_sec: 60)
 
         result = selector.select_host([reader1, reader2], host_role::READER)
 
@@ -104,8 +116,8 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Host::FastestResponseSelector do
 
     context 'when the fastest host is unavailable' do
       it 'skips it and returns the fastest available host' do
-        described_class.record('down-reader', 0.1, ttl_sec: 60)
-        described_class.record('reader-host-1', 8.0, ttl_sec: 60)
+        described_class.record('down-reader:5432/', 0.1, ttl_sec: 60)
+        described_class.record('reader-host-1:5432/', 8.0, ttl_sec: 60)
 
         result = selector.select_host([unavailable_reader, reader1], host_role::READER)
 
@@ -115,8 +127,8 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Host::FastestResponseSelector do
 
     context 'when filtering by writer role' do
       it 'returns only a host with that role' do
-        described_class.record('reader-host-1', 0.1, ttl_sec: 60)
-        described_class.record('writer-host', 9.0, ttl_sec: 60)
+        described_class.record('reader-host-1:5432/', 0.1, ttl_sec: 60)
+        described_class.record('writer-host:5432/', 9.0, ttl_sec: 60)
 
         result = selector.select_host([writer, reader1], host_role::WRITER)
 
@@ -126,8 +138,8 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Host::FastestResponseSelector do
 
     context 'when the role is nil' do
       it 'considers hosts of every role' do
-        described_class.record('writer-host', 0.5, ttl_sec: 60)
-        described_class.record('reader-host-1', 3.0, ttl_sec: 60)
+        described_class.record('writer-host:5432/', 0.5, ttl_sec: 60)
+        described_class.record('reader-host-1:5432/', 3.0, ttl_sec: 60)
 
         result = selector.select_host([writer, reader1], nil)
 
@@ -158,131 +170,24 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Host::FastestResponseSelector do
       end
     end
 
-    context 'when the connection properties name a cluster with a registered monitor starter' do
-      let(:props) { { wrapper_plugins: 'fastest_response', cluster_id: 'cluster-1' } }
+    context 'when props are given' do
+      it 'records activity, which keeps the monitor from idling out' do
+        allow(described_class).to receive(:touch)
 
-      it 'starts that cluster\'s monitor' do
-        starter = double('Starter', call: nil)
-        described_class.register_monitor_starter('cluster-1', starter)
+        selector.select_host([reader1], host_role::READER, { wrapper_plugins: 'fastest_response' })
 
-        selector.select_host([reader1], host_role::READER, props)
-
-        expect(starter).to have_received(:call).once
-      end
-
-      it 'records activity before starting the monitor, so the restarted monitor is not idle' do
-        order = []
-        allow(described_class).to receive(:touch) { order << :touch }
-        described_class.register_monitor_starter('cluster-1', -> { order << :start })
-
-        selector.select_host([reader1], host_role::READER, props)
-
-        expect(order).to eq(%i[touch start])
-      end
-
-      it 'does not take the starter path when a host has a fresh measurement' do
-        starter = double('Starter', call: nil)
-        described_class.register_monitor_starter('cluster-1', starter)
-        described_class.record('reader-host-1', 2.0, ttl_sec: 60)
-
-        selector.select_host([reader1], host_role::READER, props)
-
-        expect(starter).not_to have_received(:call)
-      end
-
-      it 'starts the monitor when the measurements have expired' do
-        starter = double('Starter', call: nil)
-        described_class.register_monitor_starter('cluster-1', starter)
-        described_class.record('reader-host-1', 2.0, ttl_sec: -1)
-
-        selector.select_host([reader1], host_role::READER, props)
-
-        expect(starter).to have_received(:call).once
-      end
-
-      it 'tries to start the monitor at most once per retry interval' do
-        starter = double('Starter', call: nil)
-        described_class.register_monitor_starter('cluster-1', starter)
-
-        3.times { selector.select_host([reader1], host_role::READER, props) }
-
-        expect(starter).to have_received(:call).once
-      end
-
-      it 'tries again once the retry interval has passed' do
-        starter = double('Starter', call: nil)
-        described_class.register_monitor_starter('cluster-1', starter)
-        selector.select_host([reader1], host_role::READER, props)
-        allow(Process).to receive(:clock_gettime).and_wrap_original do |original, *args|
-          original.call(*args) + described_class::MONITOR_START_RETRY_SEC + 1
-        end
-
-        selector.select_host([reader1], host_role::READER, props)
-
-        expect(starter).to have_received(:call).twice
-      end
-
-      it 'does not start the monitor when no host is eligible' do
-        starter = double('Starter', call: nil)
-        described_class.register_monitor_starter('cluster-1', starter)
-
-        selector.select_host([unavailable_reader], host_role::READER, props)
-
-        expect(starter).not_to have_received(:call)
-      end
-
-      it 'does not start the monitor of another cluster' do
-        starter = double('Starter', call: nil)
-        described_class.register_monitor_starter('cluster-2', starter)
-
-        selector.select_host([reader1], host_role::READER, props)
-
-        expect(starter).not_to have_received(:call)
-      end
-
-      it 'forgets the starters when the cache is cleared' do
-        starter = double('Starter', call: nil)
-        described_class.register_monitor_starter('cluster-1', starter)
-        described_class.clear_cache
-
-        selector.select_host([reader1], host_role::READER, props)
-
-        expect(starter).not_to have_received(:call)
-      end
-    end
-
-    context 'when no connection properties are given' do
-      it 'starts no monitor' do
-        starter = double('Starter', call: nil)
-        described_class.register_monitor_starter('1', starter)
-
-        selector.select_host([reader1], host_role::READER)
-
-        expect(starter).not_to have_received(:call)
+        expect(described_class).to have_received(:touch)
       end
     end
   end
 
   describe '.release_after_fork' do
-    let(:props) { { wrapper_plugins: 'fastest_response', cluster_id: 'cluster-1' } }
-
     it 'forgets the inherited measurements' do
       described_class.record('reader-host-1', 2.0, ttl_sec: 60)
 
       described_class.release_after_fork
 
       expect(described_class.response_time_ms('reader-host-1')).to be_nil
-    end
-
-    it 'keeps the registered starters and lets the child start a monitor at once' do
-      starter = double('Starter', call: nil)
-      described_class.register_monitor_starter('cluster-1', starter)
-      selector.select_host([reader1], host_role::READER, props)
-
-      described_class.release_after_fork
-      selector.select_host([reader1], host_role::READER, props)
-
-      expect(starter).to have_received(:call).twice
     end
   end
 
