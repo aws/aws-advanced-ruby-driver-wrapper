@@ -140,6 +140,19 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Host::RoundRobinHostSelector do
       expect(select_hosts(hosts123, props, 4)).to eq(%w[host-1 host-1 host-2 host-3])
     end
 
+    it 'matches configured instance IDs case-insensitively' do
+      props = { round_robin_host_weight_pairs: 'INSTANCE-1:2,Instance-2:3' }
+
+      expect(select_hosts(hosts123, props, 7)).to eq(%w[host-1 host-1 host-2 host-2 host-2 host-3 host-1])
+    end
+
+    it 'matches host instance IDs case-insensitively' do
+      upper = AwsAdvancedRubyDriverWrapper::Host::HostInfo.new(host: 'host-1', port: 5432, role: host_role::READER, id: 'INSTANCE-1')
+      props = { round_robin_host_weight_pairs: 'instance-1:2' }
+
+      expect(select_hosts([upper, reader2], props, 4)).to eq(%w[host-1 host-1 host-2 host-1])
+    end
+
     it 'uses the default weight for hosts without an instance ID' do
       no_id = AwsAdvancedRubyDriverWrapper::Host::HostInfo.new(host: 'host-1', port: 5432, role: host_role::READER)
 

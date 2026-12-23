@@ -1219,7 +1219,7 @@ Used by `initial_connection_host_selector_strategy` and `failover_reader_host_se
 
 | Name | Type | Default | Description |
 |---|---|---|---|
-| `round_robin_host_weight_pairs` | String | none | Comma-separated `<instance-id>:<weight>` pairs, keyed by the instance identifier (`instance-1`, not its full hostname). A host with weight N is selected N times in a row per cycle, so `instance-1:1,instance-2:4` sends four connections to `instance-2` for every one to `instance-1`. Each weight must be an integer of 1 or more. |
+| `round_robin_host_weight_pairs` | String | none | Comma-separated `<instance-id>:<weight>` pairs, keyed by the instance identifier (`instance-1`, not its full hostname) and matched case-insensitively. A name that matches no instance is ignored, so that host gets `round_robin_default_weight`. A host with weight N is selected N times in a row per cycle, so `instance-1:1,instance-2:4` sends four connections to `instance-2` for every one to `instance-1`. Each weight must be an integer of 1 or more. |
 | `round_robin_default_weight` | Integer | `1` | Weight of any host not named in `round_robin_host_weight_pairs`, for example an instance added after the weights were set. Must be an integer of 1 or more. |
 
 ```yaml

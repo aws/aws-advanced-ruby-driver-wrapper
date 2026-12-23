@@ -22,9 +22,9 @@ require_relative '../utils/storage/expiration_cache'
 module AwsAdvancedRubyDriverWrapper
   module Host
     # Selects the eligible hosts in turn, in order of host name. A host with a weight of N is selected N times in
-    # a row before the cycle moves on to the next host. Weights are keyed by instance ID and configured with
-    # {PropertyDefinition::ROUND_ROBIN_HOST_WEIGHT_PAIRS}; any other host gets
-    # {PropertyDefinition::ROUND_ROBIN_DEFAULT_WEIGHT}.
+    # a row before the cycle moves on to the next host. Weights are configured with
+    # {PropertyDefinition::ROUND_ROBIN_HOST_WEIGHT_PAIRS}, keyed by instance ID and matched case-insensitively, since
+    # instance IDs are; any other host gets {PropertyDefinition::ROUND_ROBIN_DEFAULT_WEIGHT}.
     #
     # The position in the cycle is shared process-wide by every caller that selects from an overlapping set of
     # hosts, and is forgotten after {CACHE_TTL_SEC} without a selection. Every connection to a cluster should use the
@@ -84,7 +84,7 @@ module AwsAdvancedRubyDriverWrapper
         return eligible_hosts[last_index].tap { state.remaining_weight -= 1 } if last_index && state.remaining_weight.positive?
 
         target = last_index ? eligible_hosts[(last_index + 1) % eligible_hosts.size] : eligible_hosts.first
-        state.remaining_weight = state.weights.fetch(target.id, state.default_weight) - 1
+        state.remaining_weight = state.weights.fetch(target.id&.downcase, state.default_weight) - 1
         target
       end
 
@@ -107,7 +107,8 @@ module AwsAdvancedRubyDriverWrapper
 
         weight_pairs = changed_value(PropertyDefinition::ROUND_ROBIN_HOST_WEIGHT_PAIRS, props, state.weight_pairs_value)
         default_weight = changed_value(PropertyDefinition::ROUND_ROBIN_DEFAULT_WEIGHT, props, state.default_weight_value)
-        weights = weight_pairs && HostWeightPairs.parse(weight_pairs, PropertyDefinition::ROUND_ROBIN_HOST_WEIGHT_PAIRS.name)
+        weights = weight_pairs &&
+                  HostWeightPairs.parse(weight_pairs, PropertyDefinition::ROUND_ROBIN_HOST_WEIGHT_PAIRS.name).transform_keys(&:downcase)
         parsed_default = default_weight && HostWeightPairs.parse_weight(default_weight, PropertyDefinition::ROUND_ROBIN_DEFAULT_WEIGHT.name)
 
         if weights
