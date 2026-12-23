@@ -87,6 +87,22 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Host::WeightedRandomHostSelector do
       expect(selector.select_host(hosts, host_role::READER, props)).to eq(reader2)
     end
 
+    it 'matches configured names case-insensitively' do
+      props = { weighted_random_host_weight_pairs: "INSTANCE-1:3,#{reader2.host.upcase}:2" }
+      expect(random).to receive(:rand).with(6).and_return(4)
+
+      expect(selector.select_host(hosts, host_role::READER, props)).to eq(reader2)
+    end
+
+    it 'matches hosts whose instance ID or host name has uppercase letters' do
+      hosts[1] = AwsAdvancedRubyDriverWrapper::Host::HostInfo.new(host: 'Instance-1.Example.com', role: host_role::READER, id: 'Instance-1')
+      hosts[2] = AwsAdvancedRubyDriverWrapper::Host::HostInfo.new(host: 'Instance-2.Example.com', role: host_role::READER)
+      props = { weighted_random_host_weight_pairs: 'instance-1:3,instance-2.example.com:2' }
+      expect(random).to receive(:rand).with(6).and_return(3)
+
+      expect(selector.select_host(hosts, host_role::READER, props)).to eq(hosts[2])
+    end
+
     it 'prefers the weight keyed by instance ID over the one keyed by host name' do
       props = { weighted_random_host_weight_pairs: "#{reader1.host}:4,instance-1:2" }
       expect(random).to receive(:rand).with(4).and_return(0)

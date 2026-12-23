@@ -1236,7 +1236,7 @@ How `round_robin` behaves:
 
 | Name | Type | Default | Description |
 |---|---|---|---|
-| `weighted_random_host_weight_pairs` | String | none | Comma-separated `<host>:<weight>` pairs, keyed by instance identifier (`instance-1`) or full hostname; the instance identifier wins if both are given. `instance-1:1,instance-2:4` sends `instance-2` about four connections for every one to `instance-1`. Each weight must be an integer of 1 or more. |
+| `weighted_random_host_weight_pairs` | String | none | Comma-separated `<host>:<weight>` pairs, keyed by instance identifier (`instance-1`) or full hostname, matched case-insensitively; the instance identifier wins if both are given. `instance-1:1,instance-2:4` sends `instance-2` about four connections for every one to `instance-1`. Each weight must be an integer of 1 or more. |
 | `weighted_random_default_weight` | Integer | `1` | Weight of any host not named in `weighted_random_host_weight_pairs`, for example an instance added after the weights were set. Must be an integer of 1 or more. |
 
 ```yaml

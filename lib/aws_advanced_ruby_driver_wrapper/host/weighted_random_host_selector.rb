@@ -21,9 +21,9 @@ require_relative '../property_definition'
 module AwsAdvancedRubyDriverWrapper
   module Host
     # Selects an eligible host at random, with a probability proportional to its weight. Weights are configured
-    # with {PropertyDefinition::WEIGHTED_RANDOM_HOST_WEIGHT_PAIRS}, keyed by instance ID or host name; any other
-    # host gets {PropertyDefinition::WEIGHTED_RANDOM_DEFAULT_WEIGHT}. With no host weights configured, every eligible
-    # host is equally likely to be selected.
+    # with {PropertyDefinition::WEIGHTED_RANDOM_HOST_WEIGHT_PAIRS}, keyed by instance ID or host name and matched
+    # case-insensitively, since both are; any other host gets {PropertyDefinition::WEIGHTED_RANDOM_DEFAULT_WEIGHT}.
+    # With no host weights configured, every eligible host is equally likely to be selected.
     #
     # The selector holds no state between selections, so one instance can be shared by every thread.
     class WeightedRandomHostSelector
@@ -47,9 +47,12 @@ module AwsAdvancedRubyDriverWrapper
         eligible_hosts = hosts.select { |host| (role.nil? || host.role == role) && host.availability == HostAvailability::AVAILABLE }
         return nil if eligible_hosts.empty?
 
+        props ||= {}
         weights = host_weights(props)
         default_weight = default_weight(props)
-        weighted_hosts = eligible_hosts.map { |host| [host, weights.fetch(host.id) { weights.fetch(host.host, default_weight) }] }
+        weighted_hosts = eligible_hosts.map do |host|
+          [host, weights.fetch(host.id&.downcase) { weights.fetch(host.host.downcase, default_weight) }]
+        end
 
         # Walk the cumulative weights until the roll, drawn from [0, total weight), falls within a host's share.
         roll = @random.rand(weighted_hosts.sum(&:last))
@@ -63,16 +66,13 @@ module AwsAdvancedRubyDriverWrapper
 
       private
 
+      # @return [Hash{String => Integer}] the configured weights, keyed by lowercase instance ID or host name
       def host_weights(props)
-        return {} if props.nil?
-
         property = PropertyDefinition::WEIGHTED_RANDOM_HOST_WEIGHT_PAIRS
-        HostWeightPairs.parse(property.get(props), property.name)
+        HostWeightPairs.parse(property.get(props), property.name).transform_keys(&:downcase)
       end
 
       def default_weight(props)
-        return HostWeightPairs::MIN_WEIGHT if props.nil?
-
         property = PropertyDefinition::WEIGHTED_RANDOM_DEFAULT_WEIGHT
         HostWeightPairs.parse_weight(property.get(props), property.name)
       end
