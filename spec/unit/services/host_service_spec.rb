@@ -36,6 +36,14 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Services::HostService do
   let(:wrapper_props) { {} }
   let(:connection_service) { instance_double('ConnectionService', wrapper_props: wrapper_props) }
 
+  # The monotonic clock value that examples stubbing the clock start at.
+  let(:clock_start) { 1000.0 }
+
+  # Moves the stubbed monotonic clock to the given number of seconds after the clock start.
+  def clock_at(seconds)
+    now[0] = clock_start + seconds
+  end
+
   let(:service_container) do
     instance_double('ServiceContainer', storage_service: storage_service, dialect_service: dialect_service,
                                         connection_service: connection_service)
@@ -48,7 +56,9 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Services::HostService do
       host: 'writer-host',
       port: 5432,
       role: AwsAdvancedRubyDriverWrapper::Host::HostRole::WRITER,
-      id: 'writer-id'
+      id: 'writer-id',
+      weight: 7,
+      last_update_time: Time.utc(2026, 1, 2, 3, 4, 5)
     )
   end
 
@@ -279,6 +289,291 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Services::HostService do
       )
       expect { service.set_availability(unknown_host, :unavailable) }.not_to raise_error
     end
+
+    it 'does not match hosts by id when neither has one' do
+      host_a = AwsAdvancedRubyDriverWrapper::Host::HostInfo.new(host: 'a', port: '5432')
+      host_b = AwsAdvancedRubyDriverWrapper::Host::HostInfo.new(host: 'b', port: '5432')
+      service.instance_variable_set(:@all_hosts, [host_a, host_b])
+
+      service.set_availability(AwsAdvancedRubyDriverWrapper::Host::HostInfo.new(host: 'b'), :unavailable)
+
+      expect(host_a.raw_availability).to eq(:available)
+      expect(host_b.raw_availability).to eq(:unavailable)
+    end
+
+    it 'caches the availability under the matched host URL, which a refresh looks it up by' do
+      ip_writer = AwsAdvancedRubyDriverWrapper::Host::HostInfo.new(host: '10.0.0.1', id: 'writer-id')
+      service.set_availability(ip_writer, :unavailable)
+
+      refreshed_writer = writer.deep_dup.tap { |h| h.availability = :available }
+      service.host_list_provider = instance_double('HostListProvider', refresh: [refreshed_writer])
+      service.refresh_host_list
+
+      expect(service.all_hosts.first.availability).to eq(:unavailable)
+    end
+
+    it 'keeps the pass-through availability strategy when no strategy is configured' do
+      service.set_availability(writer, :unavailable)
+
+      expect(writer.availability_strategy).to be_instance_of(AwsAdvancedRubyDriverWrapper::Host::HostAvailabilityStrategy)
+      expect(writer.availability).to eq(:unavailable)
+    end
+  end
+
+  describe 'with the exponential_backoff host availability strategy' do
+    let(:wrapper_props) do
+      { default_host_availability_strategy: 'exponential_backoff', host_availability_strategy_initial_backoff_time_sec: 20.0 }
+    end
+    let(:host_list_provider) { instance_double('HostListProvider') }
+    let(:now) { [clock_start] }
+    # The provider's hosts, which every connection to the cluster can share.
+    let(:topology) { hosts }
+
+    before do
+      allow(Process).to receive(:clock_gettime).and_call_original
+      allow(Process).to receive(:clock_gettime).with(Process::CLOCK_MONOTONIC) { now.first }
+      allow(host_list_provider).to receive(:refresh) { topology }
+      service.host_list_provider = host_list_provider
+      service.refresh_host_list
+    end
+
+    def own_host(svc, name)
+      svc.all_hosts.find { |h| h.host == name }
+    end
+
+    it 'works on copies of the provider hosts, each with its own strategy' do
+      own_writer = own_host(service, writer.host)
+      own_reader = own_host(service, reader.host)
+
+      expect(own_writer).not_to be(writer)
+      expect(own_writer).to eq(writer)
+      expect(own_writer).to have_attributes(id: writer.id, weight: writer.weight, raw_availability: writer.raw_availability,
+                                            last_update_time: writer.last_update_time)
+      expect(own_writer.availability_strategy)
+        .to be_instance_of(AwsAdvancedRubyDriverWrapper::Host::ExponentialBackoffHostAvailabilityStrategy)
+      expect(own_writer.availability_strategy).not_to be(own_reader.availability_strategy)
+      expect(writer.availability_strategy).to be_instance_of(AwsAdvancedRubyDriverWrapper::Host::HostAvailabilityStrategy)
+    end
+
+    it 'reports an unavailable host as available once its backoff period ends' do
+      service.set_availability(writer, :unavailable)
+
+      # Marked unavailable once, so the backoff period is the base 20 seconds.
+      clock_at(19)
+      expect(own_host(service, writer.host).availability).to eq(:unavailable)
+      clock_at(21)
+      expect(own_host(service, writer.host).availability).to eq(:available)
+    end
+
+    it 'does not mark the shared provider hosts' do
+      service.set_availability(writer, :unavailable)
+
+      expect(writer.raw_availability).to eq(:available)
+    end
+
+    it 'keeps the backoff state of a host across refreshes' do
+      service.set_availability(writer, :unavailable)
+
+      clock_at(15)
+      service.refresh_host_list
+      refreshed_writer = own_host(service, writer.host)
+      expect(refreshed_writer.raw_availability).to eq(:unavailable)
+
+      # The refresh neither restarts the backoff period nor counts the failure again.
+      clock_at(21)
+      expect(refreshed_writer.availability).to eq(:available)
+      service.refresh_host_list
+      expect(own_host(service, writer.host).availability).to eq(:available)
+    end
+
+    it 'doubles the backoff period each time the host is marked unavailable again' do
+      service.set_availability(writer, :unavailable)
+      # The second failure comes after the first backoff period of 20 seconds.
+      clock_at(21)
+      service.set_availability(writer, :unavailable)
+
+      # Marked unavailable twice, so the backoff period doubles to 40 seconds from the second failure.
+      clock_at(21 + 39)
+      expect(own_host(service, writer.host).availability).to eq(:unavailable)
+      clock_at(21 + 41)
+      expect(own_host(service, writer.host).availability).to eq(:available)
+    end
+
+    it 'restarts at the base backoff period once the host is marked available' do
+      service.set_availability(writer, :unavailable)
+      clock_at(21)
+      service.set_availability(writer, :unavailable)
+      clock_at(22)
+      service.set_availability(writer, :available)
+      service.set_availability(writer, :unavailable)
+
+      # Without the reset, this would be the third failure, with a backoff period of 80 seconds.
+      clock_at(22 + 19)
+      expect(own_host(service, writer.host).availability).to eq(:unavailable)
+      clock_at(22 + 21)
+      expect(own_host(service, writer.host).availability).to eq(:available)
+    end
+
+    context 'with a backoff period longer than the 5 minutes a mark lasts' do
+      let(:wrapper_props) { super().merge(host_availability_strategy_initial_backoff_time_sec: 400.0) }
+
+      it 'counts the failed retry that follows the expiry of the mark' do
+        service.set_availability(writer, :unavailable)
+
+        # The mark expires before the backoff period of 400 seconds ends, so the host is retried, and fails.
+        clock_at(301)
+        service.refresh_host_list
+        expect(own_host(service, writer.host).availability).to eq(:available)
+        service.set_availability(writer, :unavailable)
+
+        # Counted as the second failure, so the backoff period doubles to 800 seconds from the retry, and the host
+        # is not retried when the first period ends.
+        clock_at(401)
+        service.refresh_host_list
+        expect(own_host(service, writer.host).availability).to eq(:unavailable)
+      end
+    end
+
+    it 'starts the backoff when a refresh first shows a host marked unavailable by the topology monitor' do
+      clock_at(500)
+      writer.availability = :unavailable
+      service.refresh_host_list
+
+      # The backoff period of 20 seconds starts at the refresh that first showed the mark.
+      clock_at(500 + 19)
+      expect(own_host(service, writer.host).availability).to eq(:unavailable)
+      service.refresh_host_list
+      clock_at(500 + 21)
+      expect(own_host(service, writer.host).availability).to eq(:available)
+    end
+
+    context 'with another connection with the same settings' do
+      let(:other_service) do
+        described_class.new(service_container).tap do |svc|
+          svc.host_list_provider = host_list_provider
+          svc.refresh_host_list
+        end
+      end
+
+      it 'shares the backoff of each host' do
+        other_service.set_availability(writer, :unavailable)
+        service.refresh_host_list
+
+        expect(own_host(service, writer.host).availability_strategy).to be(own_host(other_service, writer.host).availability_strategy)
+        clock_at(19)
+        expect(own_host(service, writer.host).availability).to eq(:unavailable)
+        clock_at(21)
+        expect(own_host(service, writer.host).availability).to eq(:available)
+      end
+
+      it 'counts failures found by both connections at once as one' do
+        service.set_availability(writer, :unavailable)
+        other_service.set_availability(writer, :unavailable)
+        service.refresh_host_list
+        other_service.refresh_host_list
+
+        clock_at(21)
+        expect(own_host(service, writer.host).availability).to eq(:available)
+        expect(own_host(other_service, writer.host).availability).to eq(:available)
+      end
+
+      it 'resets the backoff for both connections when one of them connects to the host' do
+        service.set_availability(writer, :unavailable)
+        clock_at(21)
+        service.set_availability(writer, :unavailable)
+        clock_at(22)
+        other_service.set_availability(writer, :available)
+        service.refresh_host_list
+        expect(own_host(service, writer.host).availability).to eq(:available)
+
+        # The next failure starts again at the base backoff period of 20 seconds, rather than the third
+        # failure's 80 seconds.
+        other_service.set_availability(writer, :unavailable)
+        service.refresh_host_list
+        clock_at(22 + 19)
+        expect(own_host(service, writer.host).availability).to eq(:unavailable)
+        clock_at(22 + 21)
+        expect(own_host(service, writer.host).availability).to eq(:available)
+      end
+    end
+
+    it 'keeps a separate backoff for a connection with different settings' do
+      other_props = wrapper_props.merge(host_availability_strategy_initial_backoff_time_sec: 200.0)
+      other_connection_service = instance_double('ConnectionService', wrapper_props: other_props)
+      other_container = instance_double('ServiceContainer', storage_service: storage_service, dialect_service: dialect_service,
+                                                            connection_service: other_connection_service)
+      other_service = described_class.new(other_container)
+      other_service.host_list_provider = host_list_provider
+
+      service.set_availability(writer, :unavailable)
+      other_service.refresh_host_list
+
+      other_writer = own_host(other_service, writer.host)
+      expect(other_writer.availability_strategy).not_to be(own_host(service, writer.host).availability_strategy)
+      # The other connection sees the mark and backs off with its own settings: 200 seconds.
+      clock_at(199)
+      expect(other_writer.availability).to eq(:unavailable)
+      clock_at(201)
+      expect(other_writer.availability).to eq(:available)
+    end
+
+    it 'leaves connections without the strategy unaffected' do
+      plain_container = instance_double('ServiceContainer', storage_service: storage_service, dialect_service: dialect_service,
+                                                            connection_service: instance_double('ConnectionService', wrapper_props: {}))
+      plain_service = described_class.new(plain_container)
+      plain_service.host_list_provider = host_list_provider
+      plain_service.refresh_host_list
+
+      service.set_availability(writer, :unavailable)
+      plain_writer = own_host(plain_service, writer.host)
+
+      expect(plain_writer.availability_strategy).to be_instance_of(AwsAdvancedRubyDriverWrapper::Host::HostAvailabilityStrategy)
+      expect(plain_writer.availability).to eq(:available)
+    end
+
+    context 'with max retries of 1' do
+      let(:wrapper_props) { super().merge(host_availability_strategy_max_retries: 1) }
+
+      it 'does not retry the host' do
+        service.set_availability(writer, :unavailable)
+
+        clock_at(100_000)
+        expect(own_host(service, writer.host).availability).to eq(:unavailable)
+      end
+
+      it 'retries the host on the first refresh after the mark expires, 5 minutes after the last failure' do
+        service.set_availability(writer, :unavailable)
+
+        clock_at(299)
+        service.refresh_host_list
+        expect(own_host(service, writer.host).availability).to eq(:unavailable)
+
+        clock_at(301)
+        expect(own_host(service, writer.host).availability).to eq(:unavailable)
+        service.refresh_host_list
+        expect(own_host(service, writer.host).availability).to eq(:available)
+      end
+    end
+
+    it 'keeps the mark of a host matched only by id, whose URL differs from the caller' do
+      ip_writer = AwsAdvancedRubyDriverWrapper::Host::HostInfo.new(host: '10.0.0.1', port: '5432', id: 'writer-id')
+      service.set_availability(ip_writer, :unavailable)
+
+      service.refresh_host_list
+      expect(own_host(service, writer.host).raw_availability).to eq(:unavailable)
+    end
+  end
+
+  describe 'AwsAdvancedRubyDriverWrapper.clear_caches' do
+    it 'forgets the host availability marks and strategies of the process' do
+      described_class.availability_cache.put(writer.url, :unavailable)
+      described_class.availability_strategies[[writer.url, {}]] = AwsAdvancedRubyDriverWrapper::Host::HostAvailabilityStrategy.new
+
+      AwsAdvancedRubyDriverWrapper.clear_caches
+
+      expect(described_class.availability_cache.get(writer.url)).to be_nil
+      expect(described_class.availability_strategies).to be_empty
+    end
   end
 
   describe '#refresh_host_list' do
@@ -301,10 +596,55 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Services::HostService do
       expect(service.all_hosts).to eq([writer])
     end
 
-    it 'does nothing when the provider returns the same hosts' do
-      allow(host_list_provider).to receive(:refresh).and_return([writer])
+    context 'when the provider replaces the hosts with equal ones' do
+      let(:now) { [clock_start] }
+      let(:fresh_writer) { writer.deep_dup.tap { |h| h.raw_availability = :available } }
+
+      before do
+        allow(Process).to receive(:clock_gettime).and_call_original
+        allow(Process).to receive(:clock_gettime).with(Process::CLOCK_MONOTONIC) { now.first }
+        service.set_availability(writer, :unavailable)
+        allow(host_list_provider).to receive(:refresh).and_return([fresh_writer])
+      end
+
+      it 'takes copies of the new hosts and restores a recent mark on them' do
+        service.refresh_host_list
+
+        expect(service.all_hosts.first).not_to be(fresh_writer)
+        expect(service.all_hosts.first.availability).to eq(:unavailable)
+        expect(fresh_writer.availability).to eq(:available)
+      end
+
+      it 'takes copies of the new hosts as they are once the mark has expired' do
+        clock_at(301)
+        service.refresh_host_list
+
+        expect(service.all_hosts.first.availability).to eq(:available)
+      end
+    end
+
+    it 'sees availability that the topology monitor sets on the provider hosts' do
+      monitor_writer = writer.deep_dup.tap { |h| h.raw_availability = :unavailable }
+      allow(host_list_provider).to receive(:refresh).and_return([monitor_writer])
       service.refresh_host_list
-      expect(service.all_hosts).to eq([writer])
+
+      expect(service.all_hosts.first.availability).to eq(:unavailable)
+    end
+
+    it 'shares marks with other connections on their next refresh, without writing to the provider hosts' do
+      provider_hosts = [writer.deep_dup]
+      allow(host_list_provider).to receive(:refresh).and_return(provider_hosts)
+      other_service = described_class.new(service_container)
+      other_service.host_list_provider = host_list_provider
+      service.refresh_host_list
+      other_service.refresh_host_list
+
+      service.set_availability(writer, :unavailable)
+      expect(other_service.all_hosts.first.availability).to eq(:available)
+
+      other_service.refresh_host_list
+      expect(other_service.all_hosts.first.availability).to eq(:unavailable)
+      expect(provider_hosts.first.raw_availability).to eq(:available)
     end
   end
 
@@ -332,6 +672,14 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Services::HostService do
       allow(host_list_provider).to receive(:force_refresh).with(false, 5.0).and_return(nil)
       service.force_refresh_host_list?
       expect(service.all_hosts).to eq([writer])
+    end
+
+    it 'takes the new hosts when they equal the current ones' do
+      fresh_writer = writer.deep_dup.tap { |h| h.weight = 42 }
+      allow(host_list_provider).to receive(:force_refresh).with(false, 5.0).and_return([fresh_writer])
+      service.force_refresh_host_list?
+      expect(service.all_hosts.first.weight).to eq(42)
+      expect(service.all_hosts.first).not_to be(fresh_writer)
     end
   end
 

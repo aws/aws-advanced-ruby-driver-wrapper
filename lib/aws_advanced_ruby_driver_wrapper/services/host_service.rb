@@ -17,6 +17,8 @@
 require 'concurrent/map'
 require_relative '../errors'
 require_relative '../host/random_host_selector'
+require_relative '../host/host_availability_strategy_factory'
+require_relative '../utils/storage/expiration_cache'
 require_relative '../host/round_robin_host_selector'
 require_relative '../host/weighted_random_host_selector'
 
@@ -32,21 +34,32 @@ module AwsAdvancedRubyDriverWrapper
       attr_accessor :host_list_provider
 
       @host_id_cache = Concurrent::Map.new
+      # The availability each host was last marked with by any connection in the process, keyed by host URL. A mark
+      # expires 5 minutes after it was last set.
+      @availability_cache = Utils::Storage::ExpirationCache.new
+      # The availability strategy of each host, shared by every connection in the process with the same strategy
+      # settings, keyed by host URL and settings.
+      @availability_strategies = Concurrent::Map.new
       @strategies = Concurrent::Map.new
       DEFAULT_HOST_SELECTORS.each { |name, selector| @strategies[name] = selector }
 
       def initialize(service_container)
         @service_container = service_container
         @all_hosts = []
-        @availability_cache = Utils::Storage::ExpirationCache.new
         @host_list_provider = nil
       end
 
       class << self
-        attr_reader :host_id_cache
+        attr_reader :host_id_cache, :availability_cache, :availability_strategies
 
         def clear_id_cache
           @host_id_cache.clear
+        end
+
+        # Forgets every host availability mark and availability strategy state in the process.
+        def clear_availability_caches
+          @availability_cache.clear
+          @availability_strategies.clear
         end
 
         # Register a non-default host selector. The selector is shared by every HostService in the process,
@@ -143,20 +156,19 @@ module AwsAdvancedRubyDriverWrapper
       # @param host_info [HostInfo] the host whose availability has been determined
       # @param availability [Symbol] the new availability status, e.g. :available or :unavailable
       def set_availability(host_info, availability)
-        host = @all_hosts.find { |h| h.id == host_info.id || h.host.casecmp?(host_info.host) }
+        host = @all_hosts.find { |h| (host_info.id && h.id == host_info.id) || h.host.casecmp?(host_info.host) }
         return if host.nil?
 
+        # Keyed by the matched topology host, whose URL refreshed hosts are looked up by. The caller's URL can differ,
+        # for example when it has no port. The mark is shared before the strategy records it, so that a refresh by
+        # another connection in between doesn't see an older available mark and count this failure a second time.
+        self.class.availability_cache.put(host.url, availability)
         host.availability = availability
-        @availability_cache.put(host_info.url, availability)
       end
 
       # Refresh the host list from the host list provider.
       def refresh_host_list
-        updated_hosts = @host_list_provider&.refresh
-        return if updated_hosts.nil? || updated_hosts == @all_hosts
-
-        apply_cached_availability(updated_hosts)
-        @all_hosts = updated_hosts
+        update_host_list(@host_list_provider&.refresh)
       end
 
       # Force a refresh of the host list, bypassing any caching.
@@ -168,11 +180,7 @@ module AwsAdvancedRubyDriverWrapper
         updated_hosts = @host_list_provider&.force_refresh(verify_writer, timeout_sec)
         return false if updated_hosts.nil?
 
-        if updated_hosts != @all_hosts
-          apply_cached_availability(updated_hosts)
-          @all_hosts = updated_hosts
-        end
-
+        update_host_list(updated_hosts)
         true
       end
 
@@ -197,12 +205,43 @@ module AwsAdvancedRubyDriverWrapper
 
       private
 
-      def apply_cached_availability(hosts)
-        hosts.each do |host|
-          availability = @availability_cache.get(host.url)
-          next if availability.nil?
+      # Takes copies of the provider's current hosts, even when they equal the current ones: HostInfo#== compares
+      # only host, port and role, and the topology monitor replaces the hosts with new, available ones on each update.
+      def update_host_list(updated_hosts)
+        return if updated_hosts.nil?
 
-          host.availability = availability
+        @all_hosts = own_copies(updated_hosts)
+      end
+
+      # Returns copies of the given hosts, with the availability marks of the process restored on them.
+      #
+      # The hosts from a host list provider can be shared by every connection to the cluster, and are replaced on
+      # each topology update, so this service works on copies of its own and never writes to the provider's hosts.
+      # The copies are made on every refresh, so that availability the topology monitor sets on the provider's
+      # hosts, and marks other connections have set since the last refresh, are seen.
+      #
+      # When an availability strategy is configured, the copies share one strategy per host with every connection
+      # in the process that has the same strategy settings, so its backoff state survives refreshes and a failure
+      # found by one connection is backed off by all of them. Otherwise the copies keep the pass-through strategy.
+      def own_copies(hosts)
+        props = @service_container.connection_service&.wrapper_props
+        settings = Host::HostAvailabilityStrategyFactory.settings(props)
+        hosts.map do |host|
+          copy = host.deep_dup
+          unless settings.empty?
+            copy.availability_strategy = self.class.availability_strategies.compute_if_absent([copy.url, settings]) do
+              Host::HostAvailabilityStrategyFactory.create(props)
+            end
+          end
+          availability = self.class.availability_cache.get(copy.url) || host.raw_availability
+          # A mark found on a refresh is not a new finding about the host, so it is restored without being counted
+          # as one. The strategy decides whether it shows a change it should record. Reading the mark and observing it
+          # are separate steps, so a mark another connection changes in between can be observed late, for example
+          # an unavailable mark replaced by a success can still be counted as a failure. The window is small, so this
+          # is accepted rather than locking across every connection's refresh.
+          copy.availability_strategy&.observe_availability(availability)
+          copy.raw_availability = availability
+          copy
         end
       end
 
