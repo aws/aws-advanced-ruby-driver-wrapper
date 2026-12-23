@@ -52,6 +52,7 @@ module Integration
         # middle of this example, after the outage this example sets up.
         RdsTestUtility.await_pending_failures
         ProxyHelper.enable_all_connectivity
+        ProxyHelper.clear_all_latencies
       end
 
       deployment = env.deployment
@@ -115,6 +116,7 @@ module Integration
     def self.teardown_session
       RdsTestUtility.await_pending_failures
       ProxyHelper.enable_all_connectivity
+      ProxyHelper.clear_all_latencies
     end
 
     # Isolates topology state between examples. Every wrapper connection keys its topology cache and its

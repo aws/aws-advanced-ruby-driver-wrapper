@@ -16,19 +16,26 @@
 
 require 'concurrent/map'
 require_relative '../errors'
+require_relative '../host/fastest_response_selector'
 require_relative '../host/random_host_selector'
 require_relative '../host/host_availability_strategy_factory'
 require_relative '../utils/storage/expiration_cache'
 require_relative '../host/round_robin_host_selector'
 require_relative '../host/weighted_random_host_selector'
+require_relative '../logging'
+require_relative '../property_definition'
+require_relative '../utils/events/host_list_changed_event'
 
 module AwsAdvancedRubyDriverWrapper
   module Services
     class HostService
+      include Logging
+
       DEFAULT_HOST_SELECTORS = {
         Host::RandomHostSelector::STRATEGY_NAME => Host::RandomHostSelector.new,
         Host::RoundRobinHostSelector::STRATEGY_NAME => Host::RoundRobinHostSelector.new,
-        Host::WeightedRandomHostSelector::STRATEGY_NAME => Host::WeightedRandomHostSelector.new
+        Host::WeightedRandomHostSelector::STRATEGY_NAME => Host::WeightedRandomHostSelector.new,
+        Host::FastestResponseSelector::STRATEGY_NAME => Host::FastestResponseSelector.new
       }.freeze
 
       attr_accessor :host_list_provider
@@ -89,8 +96,13 @@ module AwsAdvancedRubyDriverWrapper
         # "no eligible host", which would otherwise hide a misspelled strategy.
         #
         # @param name [String] strategy name
-        def validate_strategy!(name)
-          raise unsupported_strategy_error(name) if host_selector(name).nil?
+        # @param props [Hash, Concurrent::Map, nil] the connection's wrapper properties. A selector that responds to
+        #   +validate_props!+ (fastest_response, which needs its plugin) is checked against them.
+        def validate_strategy!(name, props = nil)
+          selector = host_selector(name)
+          raise unsupported_strategy_error(name) if selector.nil?
+
+          selector.validate_props!(props) if !props.nil? && selector.respond_to?(:validate_props!)
         end
 
         def normalize_strategy(name)
@@ -207,10 +219,27 @@ module AwsAdvancedRubyDriverWrapper
 
       # Takes copies of the provider's current hosts, even when they equal the current ones: HostInfo#== compares
       # only host, port and role, and the topology monitor replaces the hosts with new, available ones on each update.
+      # Subscribers are told (see Utils::Events::HostListChangedEvent) only when the hosts differ by that comparison.
       def update_host_list(updated_hosts)
         return if updated_hosts.nil?
 
+        changed = updated_hosts != @all_hosts
         @all_hosts = own_copies(updated_hosts)
+        publish_host_list_changed if changed
+      end
+
+      # A subscriber that fails must not break the connection that refreshed the list, and the publisher already logs
+      # subscriber errors, so only a failure to publish is handled here.
+      def publish_host_list_changed
+        publisher = @service_container.event_publisher
+        wrapper_props = @service_container.connection_service&.wrapper_props
+        return if publisher.nil? || wrapper_props.nil?
+
+        publisher.publish(
+          Utils::Events::HostListChangedEvent.new(cluster_id: PropertyDefinition::CLUSTER_ID.get_string(wrapper_props))
+        )
+      rescue StandardError => e
+        logger.warn { "Failed to publish the host list change: #{e.message}" }
       end
 
       # Returns copies of the given hosts, with the availability marks of the process restored on them.

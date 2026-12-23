@@ -19,6 +19,7 @@ require 'aws_advanced_ruby_driver_wrapper/services/host_service'
 require 'aws_advanced_ruby_driver_wrapper/host/host_info'
 require 'aws_advanced_ruby_driver_wrapper/host/host_role'
 require 'aws_advanced_ruby_driver_wrapper/host/random_host_selector'
+require 'aws_advanced_ruby_driver_wrapper/host/fastest_response_selector'
 require 'aws_advanced_ruby_driver_wrapper/errors'
 
 RSpec.describe AwsAdvancedRubyDriverWrapper::Services::HostService do
@@ -44,9 +45,11 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Services::HostService do
     now[0] = clock_start + seconds
   end
 
+  let(:event_publisher) { instance_double('EventPublisher', publish: nil) }
+
   let(:service_container) do
     instance_double('ServiceContainer', storage_service: storage_service, dialect_service: dialect_service,
-                                        connection_service: connection_service)
+                                        connection_service: connection_service, event_publisher: event_publisher)
   end
 
   let(:service) { described_class.new(service_container) }
@@ -177,12 +180,34 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Services::HostService do
         .to raise_error(AwsAdvancedRubyDriverWrapper::Errors::AwsError, /Unsupported host selection strategy: 'randon'/)
     end
 
+    it 'checks a selector that validates props against the given props' do
+      selector = instance_double('PropsSelector')
+      allow(selector).to receive(:validate_props!)
+      described_class.register_host_selector('needs_props', selector)
+      props = { wrapper_plugins: 'failover' }
+
+      described_class.validate_strategy!('needs_props', props)
+
+      expect(selector).to have_received(:validate_props!).with(props)
+    end
+
+    it 'raises for fastest_response when the props do not enable the fastest_response plugin' do
+      expect { described_class.validate_strategy!('fastest_response', { wrapper_plugins: 'failover' }) }
+        .to raise_error(AwsAdvancedRubyDriverWrapper::Errors::AwsError, /requires the 'fastest_response' plugin/)
+    end
+
+    it 'does not check the plugin when no props are given' do
+      expect { described_class.validate_strategy!('fastest_response') }.not_to raise_error
+    end
+
     it 'lists the registered strategies and how to register a custom one' do
       described_class.register_host_selector('least_lag', instance_double('CustomSelector'))
 
       expect { described_class.validate_strategy!('randon') }
         .to raise_error(AwsAdvancedRubyDriverWrapper::Errors::AwsError,
-                        /Registered strategies: least_lag, random, round_robin, weighted_random\..*HostService\.register_host_selector/)
+                        /Registered strategies: fastest_response, least_lag, random, round_robin, weighted_random\./)
+      expect { described_class.validate_strategy!('randon') }
+        .to raise_error(AwsAdvancedRubyDriverWrapper::Errors::AwsError, /HostService\.register_host_selector/)
     end
   end
 
@@ -501,7 +526,8 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Services::HostService do
       other_props = wrapper_props.merge(host_availability_strategy_initial_backoff_time_sec: 200.0)
       other_connection_service = instance_double('ConnectionService', wrapper_props: other_props)
       other_container = instance_double('ServiceContainer', storage_service: storage_service, dialect_service: dialect_service,
-                                                            connection_service: other_connection_service)
+                                                            connection_service: other_connection_service,
+                                                            event_publisher: event_publisher)
       other_service = described_class.new(other_container)
       other_service.host_list_provider = host_list_provider
 
@@ -519,7 +545,8 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Services::HostService do
 
     it 'leaves connections without the strategy unaffected' do
       plain_container = instance_double('ServiceContainer', storage_service: storage_service, dialect_service: dialect_service,
-                                                            connection_service: instance_double('ConnectionService', wrapper_props: {}))
+                                                            connection_service: instance_double('ConnectionService', wrapper_props: {}),
+                                                            event_publisher: event_publisher)
       plain_service = described_class.new(plain_container)
       plain_service.host_list_provider = host_list_provider
       plain_service.refresh_host_list
@@ -646,6 +673,32 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Services::HostService do
       expect(other_service.all_hosts.first.availability).to eq(:unavailable)
       expect(provider_hosts.first.raw_availability).to eq(:available)
     end
+
+    it 'publishes a host list changed event for the cluster when the hosts change' do
+      wrapper_props[:cluster_id] = 'cluster-1'
+      allow(host_list_provider).to receive(:refresh).and_return(hosts)
+
+      service.refresh_host_list
+
+      expect(event_publisher).to have_received(:publish)
+        .with(AwsAdvancedRubyDriverWrapper::Utils::Events::HostListChangedEvent.new(cluster_id: 'cluster-1')).once
+    end
+
+    it 'publishes nothing when the hosts are unchanged' do
+      allow(host_list_provider).to receive(:refresh).and_return([writer])
+
+      service.refresh_host_list
+
+      expect(event_publisher).not_to have_received(:publish)
+    end
+
+    it 'still updates the host list when publishing raises' do
+      allow(event_publisher).to receive(:publish).and_raise(StandardError, 'boom')
+      allow(host_list_provider).to receive(:refresh).and_return(hosts)
+
+      expect { service.refresh_host_list }.not_to raise_error
+      expect(service.all_hosts).to eq(hosts)
+    end
   end
 
   describe '#force_refresh_host_list?' do
@@ -681,6 +734,23 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Services::HostService do
       expect(service.all_hosts.first.weight).to eq(42)
       expect(service.all_hosts.first).not_to be(fresh_writer)
     end
+
+    it 'publishes a host list changed event, with the default cluster id, when the hosts change' do
+      allow(host_list_provider).to receive(:force_refresh).with(false, 5.0).and_return(hosts)
+
+      service.force_refresh_host_list?
+
+      expect(event_publisher).to have_received(:publish)
+        .with(AwsAdvancedRubyDriverWrapper::Utils::Events::HostListChangedEvent.new(cluster_id: '1')).once
+    end
+
+    it 'publishes nothing when the hosts are unchanged' do
+      allow(host_list_provider).to receive(:force_refresh).with(false, 5.0).and_return([writer])
+
+      service.force_refresh_host_list?
+
+      expect(event_publisher).not_to have_received(:publish)
+    end
   end
 
   describe '#identify_host' do
@@ -713,6 +783,58 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Services::HostService do
 
       result = service.identify_host(connection)
       expect(result).to be_nil
+    end
+  end
+
+  describe 'fastest_response strategy' do
+    let(:fastest_response_selector) { AwsAdvancedRubyDriverWrapper::Host::FastestResponseSelector }
+
+    before { fastest_response_selector.clear_cache }
+
+    after do
+      fastest_response_selector.clear_cache
+      described_class.reset_host_selectors
+    end
+
+    context 'when the strategy is fastest_response' do
+      let(:other_reader) do
+        AwsAdvancedRubyDriverWrapper::Host::HostInfo.new(
+          host: 'other-reader', port: 5432, role: AwsAdvancedRubyDriverWrapper::Host::HostRole::READER, id: 'other-reader-id'
+        )
+      end
+
+      it 'resolves the default selector' do
+        expect(described_class.host_selector('fastest_response')).to be_a(fastest_response_selector)
+      end
+
+      it 'resolves the name case-insensitively' do
+        expect(described_class.host_selector('Fastest_Response')).not_to be_nil
+      end
+
+      it 'selects the host with the lowest response time' do
+        fastest_response_selector.record(reader.url, 2.0, ttl_sec: 60)
+        fastest_response_selector.record(other_reader.url, 9.0, ttl_sec: 60)
+
+        result = service.select_host([reader, other_reader], AwsAdvancedRubyDriverWrapper::Host::HostRole::READER, 'fastest_response',
+                                     { wrapper_plugins: 'failover,fastest_response' })
+
+        expect(result).to eq(reader)
+      end
+    end
+
+    context 'when registering a selector named fastest_response' do
+      it 'raises because it is a default strategy' do
+        expect { described_class.register_host_selector('fastest_response', double) }
+          .to raise_error(AwsAdvancedRubyDriverWrapper::Errors::AwsError, /Cannot override default/)
+      end
+    end
+
+    context 'given reset_host_selectors was called' do
+      it 'still resolves fastest_response' do
+        described_class.reset_host_selectors
+
+        expect(described_class.host_selector('fastest_response')).not_to be_nil
+      end
     end
   end
 end

@@ -131,6 +131,19 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Plugins::FailoverPlugin do
       expect { plugin }
         .to raise_error(AwsAdvancedRubyDriverWrapper::Errors::AwsError, /Unsupported host selection strategy: 'randon'/)
     end
+
+    it 'raises an error when failover_reader_host_selector_strategy is fastest_response without the fastest_response plugin' do
+      props[:failover_reader_host_selector_strategy] = 'fastest_response'
+      props[:wrapper_plugins] = 'failover'
+      expect { plugin }
+        .to raise_error(AwsAdvancedRubyDriverWrapper::Errors::AwsError, /requires the 'fastest_response' plugin/)
+    end
+
+    it 'accepts failover_reader_host_selector_strategy fastest_response with the fastest_response plugin' do
+      props[:failover_reader_host_selector_strategy] = 'fastest_response'
+      props[:wrapper_plugins] = 'failover,fastest_response'
+      expect { plugin }.not_to raise_error
+    end
   end
 
   describe '#subscribed_methods' do
