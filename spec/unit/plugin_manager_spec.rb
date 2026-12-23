@@ -588,6 +588,34 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Services::PluginManager do
       expect(manager.plugin_in_use?(AwsAdvancedRubyDriverWrapper::Plugins::Dev::DeveloperPlugin)).to be true
     end
 
+    it 'loads the connect_time plugin for the connect_time code' do
+      container = service_container_with_wrapper_props(wrapper_plugins: 'connect_time')
+      manager = described_class.new(container)
+
+      expect(manager.plugin_in_use?(AwsAdvancedRubyDriverWrapper::Plugins::ConnectTimePlugin)).to be true
+    end
+
+    # Where connect_time is listed decides which plugins' connection work its time includes.
+    it 'places the connect_time plugin right after the plugin listed before it' do
+      connect_time_plugin = AwsAdvancedRubyDriverWrapper::Plugins::ConnectTimePlugin
+      failover_plugin = AwsAdvancedRubyDriverWrapper::Plugins::FailoverPlugin
+      strategy_plugin = AwsAdvancedRubyDriverWrapper::Plugins::InitialConnectionStrategyPlugin
+
+      plugin_classes = lambda do |codes|
+        described_class.new(service_container_with_wrapper_props(wrapper_plugins: codes)).instance_variable_get(:@plugins).map(&:class)
+      end
+
+      expect(plugin_classes.call('connect_time,initial_connection,failover').first(3))
+        .to eq([connect_time_plugin, strategy_plugin, failover_plugin])
+      expect(plugin_classes.call('initial_connection,connect_time,failover').first(3))
+        .to eq([strategy_plugin, connect_time_plugin, failover_plugin])
+      expect(plugin_classes.call('initial_connection,failover,connect_time').first(3))
+        .to eq([strategy_plugin, failover_plugin, connect_time_plugin])
+      # A plugin with a fixed place keeps it, so one listed after connect_time can still run before it.
+      expect(plugin_classes.call('failover,connect_time,initial_connection').first(3))
+        .to eq([strategy_plugin, failover_plugin, connect_time_plugin])
+    end
+
     describe 'plugins with a weight relative to the prior plugin' do
       let(:dev_plugin) { AwsAdvancedRubyDriverWrapper::Plugins::Dev::DeveloperPlugin }
       let(:failover_plugin) { AwsAdvancedRubyDriverWrapper::Plugins::FailoverPlugin }
