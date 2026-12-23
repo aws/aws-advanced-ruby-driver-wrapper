@@ -15,6 +15,7 @@
 #  limitations under the License.
 
 require_relative 'wrapper_property'
+require_relative 'host/exponential_backoff_host_availability_strategy'
 require_relative 'host/host_weight_pairs'
 
 module AwsAdvancedRubyDriverWrapper
@@ -100,6 +101,43 @@ module AwsAdvancedRubyDriverWrapper
       'as a top-level trace.',
       default_value: false,
       type: :boolean
+    )
+    # -- Host Availability --
+    DEFAULT_HOST_AVAILABILITY_STRATEGY = WrapperProperty.new(
+      :default_host_availability_strategy,
+      "How the wrapper treats a host after it is marked unavailable. Set to 'exponential_backoff' to let an " \
+      'unavailable host be retried after a backoff period that doubles each time a retry fails. Either way, a ' \
+      'connection treats the host as available again on its first host list refresh at least 5 minutes after the ' \
+      'host was last marked unavailable. When not set, the host is skipped until then, or until it is marked ' \
+      'available again.',
+      default_value: nil,
+      type: String,
+      validator: lambda do |val, name|
+        next if val.to_s.strip.empty?
+        next if val.to_s.strip.casecmp?(Host::ExponentialBackoffHostAvailabilityStrategy::NAME)
+
+        raise ArgumentError,
+              "#{name} must be '#{Host::ExponentialBackoffHostAvailabilityStrategy::NAME}' or not set, got: #{val.inspect}"
+      end
+    )
+    HOST_AVAILABILITY_STRATEGY_MAX_RETRIES = WrapperProperty.new(
+      :host_availability_strategy_max_retries,
+      'For the exponential_backoff host availability strategy, the number of failures in a row before a host is ' \
+      'no longer retried after a backoff period. Failures reported while the host is backing off count as one. It ' \
+      'is then retried on the first host list refresh at least 5 minutes after its last failure.',
+      default_value: Host::ExponentialBackoffHostAvailabilityStrategy::DEFAULT_MAX_RETRIES,
+      type: Integer,
+      validator: POSITIVE_INTEGER
+    )
+    HOST_AVAILABILITY_STRATEGY_INITIAL_BACKOFF_TIME_SEC = WrapperProperty.new(
+      :host_availability_strategy_initial_backoff_time_sec,
+      'For the exponential_backoff host availability strategy, the first backoff period in seconds. It doubles ' \
+      'with each further failure in a row: the period lasts this long times 2 to the power of one less than the ' \
+      'number of failures in a row. A longer period ends at the first host list refresh at least 5 minutes after ' \
+      'the last failure.',
+      default_value: Host::ExponentialBackoffHostAvailabilityStrategy::DEFAULT_INITIAL_BACKOFF_TIME_SEC,
+      type: Float,
+      validator: POSITIVE_FLOAT
     )
     # -- Host Selection --
     ROUND_ROBIN_HOST_WEIGHT_PAIRS = WrapperProperty.new(

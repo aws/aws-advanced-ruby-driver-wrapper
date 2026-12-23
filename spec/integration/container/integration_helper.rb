@@ -62,7 +62,10 @@ module Integration
         reset_caches
         return
       end
-      return unless [DatabaseEngineDeployment::AURORA, DatabaseEngineDeployment::RDS_MULTI_AZ_CLUSTER].include?(deployment)
+      unless [DatabaseEngineDeployment::AURORA, DatabaseEngineDeployment::RDS_MULTI_AZ_CLUSTER].include?(deployment)
+        reset_caches
+        return
+      end
 
       rds_utility = RdsTestUtility.new(env.aurora_region, endpoint: env.rds_endpoint)
       rds_utility.wait_until_cluster_has_desired_status(env.cluster_name, 'available')
