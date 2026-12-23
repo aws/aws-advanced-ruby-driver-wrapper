@@ -46,6 +46,7 @@ RSpec.describe 'Public API loading' do
     Host::HostAvailability
     Services::HostService
     Services::PluginManager
+    Plugins::ConnectTimePlugin
     Plugins::Encryption::EncryptionConfig
     Plugins::Encryption::KeyManagementUtility
     Plugins::Dev::ExceptionSimulator
@@ -83,7 +84,7 @@ RSpec.describe 'Public API loading' do
 
   it 'does not load a driver or AWS SDK gem when the autoloaded constants are referenced' do
     output, status = run_after_bare_require(lib_dir, <<~RUBY)
-      %w[Services::HostService Services::PluginManager Plugins::Encryption::EncryptionConfig
+      %w[Services::HostService Services::PluginManager Plugins::ConnectTimePlugin Plugins::Encryption::EncryptionConfig
          Plugins::Encryption::KeyManagementUtility]
         .each { |name| AwsAdvancedRubyDriverWrapper.const_get(name) }
       puts [defined?(PG::Connection), defined?(Mysql2::Client), defined?(Trilogy), defined?(Aws::KMS::Client),
