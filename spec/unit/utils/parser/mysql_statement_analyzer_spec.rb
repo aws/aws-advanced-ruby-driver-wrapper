@@ -278,32 +278,6 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Utils::Parser::MysqlStatementAnalyz
     end
   end
 
-  describe '.analyze for_update' do
-    it 'returns true for FOR UPDATE' do
-      expect(subject.analyze('SELECT * FROM users WHERE id = 1 FOR UPDATE').for_update).to be true
-    end
-
-    it 'returns true for FOR SHARE' do
-      expect(subject.analyze('SELECT * FROM users FOR SHARE').for_update).to be true
-    end
-
-    it 'returns true for FOR NO KEY UPDATE' do
-      expect(subject.analyze('SELECT * FROM users FOR NO KEY UPDATE').for_update).to be true
-    end
-
-    it 'returns true for FOR KEY SHARE' do
-      expect(subject.analyze('SELECT * FROM users FOR KEY SHARE').for_update).to be true
-    end
-
-    it 'returns false for a plain SELECT' do
-      expect(subject.analyze('SELECT * FROM users WHERE id = 1').for_update).to be false
-    end
-
-    it 'returns false for INSERT' do
-      expect(subject.analyze('INSERT INTO users (name) VALUES (?)').for_update).to be false
-    end
-  end
-
   describe 'MySQL-specific syntax' do
     it 'handles LIMIT' do
       result = subject.analyze('SELECT `name` FROM `users` WHERE `active` = ? LIMIT 10')
@@ -814,12 +788,6 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Utils::Parser::MysqlStatementAnalyz
       expect(result.where_columns.map(&:column_name)).to eq(['名前'])
       names = result.tables + (result.write_columns + result.where_columns).map(&:column_name)
       expect(names.map(&:encoding).uniq).to eq([Encoding::UTF_8])
-    end
-
-    it 'does not read a keyword written straight before a multibyte name as a keyword' do
-      # MySQL reads FOR UPDATE名前 as FOR followed by the name UPDATE名前.
-      expect(subject.analyze('SELECT a FROM t FOR UPDATE名前').for_update).to be(false)
-      expect(subject.analyze('SELECT a FROM t FOR UPDATE 名前').for_update).to be(true)
     end
 
     it 'does not read -- followed by a C1 control character as a comment' do

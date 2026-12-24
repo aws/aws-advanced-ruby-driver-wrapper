@@ -91,7 +91,7 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Utils::Parser::PgStatementAnalyzer 
     end
   end
 
-  describe '.analyze column_parameter_mapping (via SqlParser)' do
+  describe 'parameter_column_names (via SqlParser)' do
     let(:pg_dialect) { AwsAdvancedRubyDriverWrapper::DriverDialects::PgDriverDialect.new }
     subject(:pg_parser) { AwsAdvancedRubyDriverWrapper::Utils::Parser::SqlParser.new(pg_dialect) }
 
@@ -100,37 +100,39 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Utils::Parser::PgStatementAnalyzer 
       require 'aws_advanced_ruby_driver_wrapper/driver_dialects/pg_driver_dialect'
     end
     it 'maps INSERT columns in order' do
-      expect(pg_parser.column_parameter_mapping('INSERT INTO users (name, email) VALUES ($1, $2)')).to eq({ 1 => 'name', 2 => 'email' })
+      sql = 'INSERT INTO users (name, email) VALUES ($1, $2)'
+      expect(pg_parser.analyze_sql(sql).parameter_column_names).to eq({ 1 => 'name', 2 => 'email' })
     end
 
     it 'maps SET columns only for UPDATE, not WHERE' do
-      expect(pg_parser.column_parameter_mapping('UPDATE users SET name = $1, email = $2 WHERE id = $3')).to eq({ 1 => 'name',
-                                                                                                                 2 => 'email' })
+      sql = 'UPDATE users SET name = $1, email = $2 WHERE id = $3'
+      expect(pg_parser.analyze_sql(sql).parameter_column_names).to eq({ 1 => 'name', 2 => 'email' })
     end
 
     it 'maps WHERE columns for SELECT' do
-      expect(pg_parser.column_parameter_mapping('SELECT * FROM users WHERE name = $1')).to eq({ 1 => 'name' })
+      expect(pg_parser.analyze_sql('SELECT * FROM users WHERE name = $1').parameter_column_names).to eq({ 1 => 'name' })
     end
 
     # The column can sit on either side of the operator; a parameter on the left maps just the same.
     it 'maps a WHERE column when the parameter is on the left of the operator' do
-      expect(pg_parser.column_parameter_mapping('SELECT * FROM users WHERE $1 = name')).to eq({ 1 => 'name' })
+      expect(pg_parser.analyze_sql('SELECT * FROM users WHERE $1 = name').parameter_column_names).to eq({ 1 => 'name' })
     end
 
     it 'maps WHERE IN list params positionally' do
-      expect(pg_parser.column_parameter_mapping('SELECT * FROM users WHERE name IN ($1, $2)')).to eq({ 1 => 'name', 2 => 'name' })
+      expect(pg_parser.analyze_sql('SELECT * FROM users WHERE name IN ($1, $2)').parameter_column_names).to eq({ 1 => 'name', 2 => 'name' })
     end
 
     it 'maps BETWEEN as two entries for the same column' do
-      expect(pg_parser.column_parameter_mapping('SELECT * FROM users WHERE age BETWEEN $1 AND $2')).to eq({ 1 => 'age', 2 => 'age' })
+      sql = 'SELECT * FROM users WHERE age BETWEEN $1 AND $2'
+      expect(pg_parser.analyze_sql(sql).parameter_column_names).to eq({ 1 => 'age', 2 => 'age' })
     end
 
     it 'maps ANY param' do
-      expect(pg_parser.column_parameter_mapping('SELECT * FROM users WHERE id = ANY($1)')).to eq({ 1 => 'id' })
+      expect(pg_parser.analyze_sql('SELECT * FROM users WHERE id = ANY($1)').parameter_column_names).to eq({ 1 => 'id' })
     end
 
     it 'returns empty for DELETE' do
-      expect(pg_parser.column_parameter_mapping('DELETE FROM users WHERE id = $1')).to eq({})
+      expect(pg_parser.analyze_sql('DELETE FROM users WHERE id = $1').parameter_column_names).to eq({})
     end
   end
 

@@ -121,7 +121,6 @@ module AwsAdvancedRubyDriverWrapper
             tables: analyses.flat_map(&:tables).uniq.freeze,
             write_columns: analyses.flat_map(&:write_columns).freeze,
             where_columns: [].freeze,
-            for_update: false,
             unbound_write_columns: analyses.flat_map(&:unbound_write_columns).freeze,
             write_columns_complete: analyses.all?(&:write_columns_complete)
           )
@@ -165,7 +164,6 @@ module AwsAdvancedRubyDriverWrapper
             tables: table ? [table].freeze : [].freeze,
             write_columns: bound.freeze,
             where_columns: [].freeze,
-            for_update: false,
             unbound_write_columns: unbound.freeze,
             write_columns_complete: complete
           )
@@ -189,14 +187,12 @@ module AwsAdvancedRubyDriverWrapper
 
           tables = extract_tables_from_clause(Array(stmt[:from_clause]))
           where_cols = parameterized ? extract_where_columns(stmt[:where_clause]) : []
-          for_update = Array(stmt[:locking_clause]).any?
 
           QueryAnalysis.new(
             query_type: QueryType::SELECT,
             tables: tables.freeze,
             write_columns: [].freeze,
-            where_columns: where_cols.freeze,
-            for_update: for_update
+            where_columns: where_cols.freeze
           )
         end
 
@@ -212,7 +208,6 @@ module AwsAdvancedRubyDriverWrapper
             tables: table ? [table].freeze : [].freeze,
             write_columns: (bound + upsert_bound).freeze,
             where_columns: [].freeze,
-            for_update: false,
             unbound_write_columns: (unbound + upsert_unbound).freeze,
             write_columns_complete: complete
           )
@@ -228,7 +223,6 @@ module AwsAdvancedRubyDriverWrapper
             tables: table ? [table].freeze : [].freeze,
             write_columns: set_cols.freeze,
             where_columns: where_cols.freeze,
-            for_update: false,
             unbound_write_columns: unbound.freeze
           )
         end
@@ -300,8 +294,7 @@ module AwsAdvancedRubyDriverWrapper
             query_type: QueryType::DELETE,
             tables: table ? [table].freeze : [].freeze,
             write_columns: [].freeze,
-            where_columns: where_cols.freeze,
-            for_update: false
+            where_columns: where_cols.freeze
           )
         end
 
@@ -311,8 +304,7 @@ module AwsAdvancedRubyDriverWrapper
             query_type: QueryType::CREATE,
             tables: table ? [table].freeze : [].freeze,
             write_columns: [].freeze,
-            where_columns: [].freeze,
-            for_update: false
+            where_columns: [].freeze
           )
         end
 
@@ -325,8 +317,7 @@ module AwsAdvancedRubyDriverWrapper
             query_type: QueryType::DROP,
             tables: tables.freeze,
             write_columns: [].freeze,
-            where_columns: [].freeze,
-            for_update: false
+            where_columns: [].freeze
           )
         end
 
@@ -348,7 +339,7 @@ module AwsAdvancedRubyDriverWrapper
             return extract_from_stmt(query, parameterized) if query.is_a?(Hash) && !query.empty?
 
             return QueryAnalysis.new(query_type: QueryType::SELECT, tables: tables, write_columns: [].freeze,
-                                     where_columns: [].freeze, for_update: false)
+                                     where_columns: [].freeze)
           end
 
           declared = Array(stmt[:attlist]).filter_map { |column_entry| column_entry.dig(:string, :sval) }
@@ -357,7 +348,6 @@ module AwsAdvancedRubyDriverWrapper
             tables: tables,
             write_columns: [].freeze,
             where_columns: [].freeze,
-            for_update: false,
             unbound_write_columns: declared.map { |name| ColumnInfo.new(table_name: table, column_name: name) }.freeze,
             write_columns_complete: declared.any?
           )
@@ -483,7 +473,6 @@ module AwsAdvancedRubyDriverWrapper
             tables: [].freeze,
             write_columns: [].freeze,
             where_columns: [].freeze,
-            for_update: false,
             write_columns_complete: false
           )
         end

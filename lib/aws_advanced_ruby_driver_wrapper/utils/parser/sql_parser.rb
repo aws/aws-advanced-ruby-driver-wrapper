@@ -71,21 +71,6 @@ module AwsAdvancedRubyDriverWrapper
           result
         end
 
-        # Maps 1-based parameter indices to column names.
-        # SELECT => WHERE clause columns only. INSERT/UPDATE => SET/column-list columns only.
-        #
-        # A statement the analyzer could not read is reported as an empty mapping, not as a failure:
-        # the callers that must not write a value they cannot place look at the analysis itself.
-        #
-        # @param sql [String, nil]
-        # @param server_version [Integer, nil] see {#analyze_sql}
-        # @return [Hash{Integer => String}]
-        def column_parameter_mapping(sql, server_version: nil)
-          analyze_sql(sql, server_version: server_version).parameter_column_names
-        rescue StandardError
-          {}
-        end
-
         private
 
         def build_analysis(sql, server_version)

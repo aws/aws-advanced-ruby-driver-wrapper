@@ -92,7 +92,6 @@ module AwsAdvancedRubyDriverWrapper
              #{WORD_BOUNDARY}ORDER\s+BY#{WORD_BOUNDARY}|#{WORD_BOUNDARY}LIMIT#{WORD_BOUNDARY}|
              #{WORD_BOUNDARY}FOR\s+(?:UPDATE|SHARE|NO\s+KEY\s+UPDATE|KEY\s+SHARE)#{WORD_BOUNDARY}|\z)
         /imx
-        FOR_UPDATE = /#{WORD_BOUNDARY}FOR\s+(?:UPDATE|SHARE|NO\s+KEY\s+UPDATE|KEY\s+SHARE)#{WORD_BOUNDARY}/i
 
         # Captured column-name group per alternative: 1 = BETWEEN col (2 = BETWEEN sentinel),
         # 3 = +col OP ?+, 4 = +? OP col+ (the parameter on the left), 5 = IN col, 6 = LIKE col.
@@ -270,8 +269,7 @@ module AwsAdvancedRubyDriverWrapper
             query_type: QueryType::SELECT,
             tables: tables.freeze,
             write_columns: [].freeze,
-            where_columns: where_cols.freeze,
-            for_update: FOR_UPDATE.match?(sql)
+            where_columns: where_cols.freeze
           )
         end
 
@@ -284,7 +282,6 @@ module AwsAdvancedRubyDriverWrapper
             tables: table ? [table].freeze : [].freeze,
             write_columns: bound.freeze,
             where_columns: [].freeze,
-            for_update: false,
             unbound_write_columns: unbound.freeze,
             write_columns_complete: complete
           )
@@ -303,7 +300,6 @@ module AwsAdvancedRubyDriverWrapper
             tables: table ? [table].freeze : [].freeze,
             write_columns: set_cols.freeze,
             where_columns: where_cols.freeze,
-            for_update: false,
             unbound_write_columns: unbound.freeze,
             write_columns_complete: complete
           )
@@ -336,7 +332,6 @@ module AwsAdvancedRubyDriverWrapper
             tables: reference_tables(references).freeze,
             write_columns: [].freeze,
             where_columns: extract_where_columns(sql, first_index),
-            for_update: false,
             unbound_write_columns: unbound.freeze,
             write_columns_complete: false
           )
@@ -359,8 +354,7 @@ module AwsAdvancedRubyDriverWrapper
             query_type: QueryType::DELETE,
             tables: table ? [table].freeze : [].freeze,
             write_columns: [].freeze,
-            where_columns: where_cols.freeze,
-            for_update: false
+            where_columns: where_cols.freeze
           )
         end
 
@@ -370,8 +364,7 @@ module AwsAdvancedRubyDriverWrapper
             query_type: QueryType::CREATE,
             tables: table ? [table].freeze : [].freeze,
             write_columns: [].freeze,
-            where_columns: [].freeze,
-            for_update: false
+            where_columns: [].freeze
           )
         end
 
@@ -381,8 +374,7 @@ module AwsAdvancedRubyDriverWrapper
             query_type: QueryType::DROP,
             tables: table ? [table].freeze : [].freeze,
             write_columns: [].freeze,
-            where_columns: [].freeze,
-            for_update: false
+            where_columns: [].freeze
           )
         end
 

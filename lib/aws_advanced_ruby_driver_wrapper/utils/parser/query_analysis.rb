@@ -28,9 +28,9 @@ module AwsAdvancedRubyDriverWrapper
       # the statement writes; false means the statement writes columns that could not be enumerated
       # at all, which is what an INSERT with no column list, an +INSERT ... SELECT+, and a statement
       # that would not parse all look like.
-      QueryAnalysis = Data.define(:query_type, :tables, :write_columns, :where_columns, :for_update,
+      QueryAnalysis = Data.define(:query_type, :tables, :write_columns, :where_columns,
                                   :unbound_write_columns, :write_columns_complete) do
-        def initialize(query_type:, tables:, write_columns:, where_columns:, for_update:,
+        def initialize(query_type:, tables:, write_columns:, where_columns:,
                        unbound_write_columns: [].freeze, write_columns_complete: true)
           super
         end
@@ -43,7 +43,6 @@ module AwsAdvancedRubyDriverWrapper
             tables: [].freeze,
             write_columns: [].freeze,
             where_columns: [].freeze,
-            for_update: false,
             write_columns_complete: false
           )
         end
