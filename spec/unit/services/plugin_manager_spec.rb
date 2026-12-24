@@ -245,6 +245,15 @@ RSpec.describe 'Telemetry in the plugin pipeline' do
 end
 
 RSpec.describe AwsAdvancedRubyDriverWrapper::Services::PluginManager do
+  describe '.plugin_classes and .plugin_weights' do
+    context 'given the built-in plugin registry' do
+      it 'registers execute_time with a relative weight' do
+        expect(described_class.plugin_classes['execute_time']).to eq(AwsAdvancedRubyDriverWrapper::Plugins::ExecuteTimePlugin)
+        expect(described_class.plugin_weights[AwsAdvancedRubyDriverWrapper::Plugins::ExecuteTimePlugin]).to eq(-1)
+      end
+    end
+  end
+
   describe '#execute on a connection other than the one the call is bound to' do
     let(:manager) { described_class.allocate }
     let(:method_info) { AwsAdvancedRubyDriverWrapper::RubyMethod.define('connection.exec', check_bounded_connection: true) }

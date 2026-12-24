@@ -24,6 +24,7 @@ require_relative '../plugins/connect_time_plugin'
 require_relative '../plugins/connection_lifetime_plugin'
 require_relative '../plugins/default_plugin'
 require_relative '../plugins/dev/developer_plugin'
+require_relative '../plugins/execute_time_plugin'
 require_relative '../plugins/failover_plugin'
 require_relative '../plugins/gdb/gdb_failover_plugin'
 require_relative '../plugins/iam_auth_plugin'
@@ -51,6 +52,7 @@ module AwsAdvancedRubyDriverWrapper
         'connection_lifetime' => Plugins::ConnectionLifetimePlugin,
         'custom_endpoint' => Plugins::CustomEndpoint::CustomEndpointPlugin,
         'dev' => Plugins::Dev::DeveloperPlugin,
+        'execute_time' => Plugins::ExecuteTimePlugin,
         'failover' => Plugins::FailoverPlugin,
         'fastest_response' => Plugins::FastestResponse::FastestResponsePlugin,
         'gdb_failover' => Plugins::Gdb::GdbFailoverPlugin,
@@ -83,7 +85,8 @@ module AwsAdvancedRubyDriverWrapper
         Plugins::ConnectTimePlugin => WEIGHT_RELATIVE_TO_PRIOR_PLUGIN,
         # Runs right after the plugin listed before it in the plugins property, so listing it after a
         # plugin (such as failover,dev) lets that plugin see the exceptions it raises.
-        Plugins::Dev::DeveloperPlugin => WEIGHT_RELATIVE_TO_PRIOR_PLUGIN
+        Plugins::Dev::DeveloperPlugin => WEIGHT_RELATIVE_TO_PRIOR_PLUGIN,
+        Plugins::ExecuteTimePlugin => WEIGHT_RELATIVE_TO_PRIOR_PLUGIN
       }
 
       # Plugins that authenticate by minting an RDS IAM token into the shared IAM token cache.
