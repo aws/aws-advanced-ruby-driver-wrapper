@@ -79,7 +79,7 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Host::HostWeightPairs do
     end
 
     before { allow(logger).to receive(:warn) }
-    after { described_class.clear_warnings }
+    after { described_class.clear_checked_values }
 
     def warn_unmatched(value, topology: self.topology, **opts)
       described_class.warn_unmatched(value, topology, :weight_pairs, **opts)
@@ -90,7 +90,7 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Host::HostWeightPairs do
 
       expect(logger).to have_received(:warn).with(
         'weight_pairs names hosts that are not in the current cluster topology, so their weights have no effect: Instance-9. ' \
-        'Known instance IDs: Instance-2, instance-1. Names are matched case-insensitively.'
+        'Known instance IDs (host names are also accepted): Instance-2, instance-1. Names are matched case-insensitively.'
       )
     end
 
@@ -100,15 +100,14 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Host::HostWeightPairs do
       expect(logger).not_to have_received(:warn)
     end
 
-    it 'matches host names only when asked to, and then says they are accepted' do
-      warn_unmatched('instance-1.example.com:2', match_host_names: true)
+    it 'matches host names as well as instance IDs, whatever their case' do
+      warn_unmatched('INSTANCE-1.example.com:2,instance-2:1')
+
       expect(logger).not_to have_received(:warn)
+    end
 
-      warn_unmatched('instance-1.example.com:2,instance-9:1', match_host_names: true)
-      expect(logger).to have_received(:warn).with(/no effect: instance-9\. Known instance IDs \(host names are also accepted\): /)
-
-      warn_unmatched('instance-1.example.com:2')
-      expect(logger).to have_received(:warn).with(/no effect: instance-1\.example\.com\. Known instance IDs: /)
+    it 'raises for a malformed value every time, not only the first' do
+      2.times { expect { warn_unmatched('instance-9') }.to raise_error(ArgumentError) }
     end
 
     it 'warns once per configured value, without checking a value again' do
@@ -119,6 +118,32 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Host::HostWeightPairs do
       expect(logger).to have_received(:warn).once
     end
 
+    it 'does not check a value whose names all matched again' do
+      warn_unmatched('instance-1:2')
+      expect(described_class).not_to receive(:parse)
+      warn_unmatched('instance-1:2')
+
+      expect(logger).not_to have_received(:warn)
+    end
+
+    it 'checks a value once for each cluster that uses it' do
+      other_cluster = [AwsAdvancedRubyDriverWrapper::Host::HostInfo.new(host: 'reader-b.example.com', id: 'reader-b')]
+      warn_unmatched('instance-1:2', cluster_id: 'cluster-a')
+      warn_unmatched('instance-1:2', topology: other_cluster, cluster_id: 'cluster-b')
+      warn_unmatched('instance-1:2', topology: other_cluster, cluster_id: 'cluster-b')
+
+      expect(logger).to have_received(:warn).once.with(/no effect: instance-1\. Known instance IDs .*: reader-b\./)
+    end
+
+    it 'does not check a value again when the topology changes' do
+      warn_unmatched('instance-1:2,instance-3:1', topology: topology + [
+        AwsAdvancedRubyDriverWrapper::Host::HostInfo.new(host: 'instance-3.example.com', id: 'instance-3')
+      ])
+      warn_unmatched('instance-1:2,instance-3:1')
+
+      expect(logger).not_to have_received(:warn)
+    end
+
     it 'warns about a different value' do
       warn_unmatched('instance-9:2')
       warn_unmatched('instance-9:2,instance-1:1')
@@ -126,9 +151,9 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Host::HostWeightPairs do
       expect(logger).to have_received(:warn).twice
     end
 
-    it 'warns about the same value again after the warnings are cleared' do
+    it 'warns about the same value again after the checked values are cleared' do
       warn_unmatched('instance-9:2')
-      described_class.clear_warnings
+      described_class.clear_checked_values
       warn_unmatched('instance-9:2')
 
       expect(logger).to have_received(:warn).twice

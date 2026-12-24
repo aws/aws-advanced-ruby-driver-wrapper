@@ -27,7 +27,7 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Host::WeightedRandomHostSelector do
   let(:random) { instance_double(Random) }
   let(:selector) { described_class.new(random: random) }
 
-  after { AwsAdvancedRubyDriverWrapper::Host::HostWeightPairs.clear_warnings }
+  after { AwsAdvancedRubyDriverWrapper::Host::HostWeightPairs.clear_checked_values }
 
   def host(index, role: host_role::READER, availability: AwsAdvancedRubyDriverWrapper::Host::HostAvailability::AVAILABLE, weight: 100)
     AwsAdvancedRubyDriverWrapper::Host::HostInfo.new(
@@ -212,6 +212,23 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Host::WeightedRandomHostSelector do
       selector.warn_unmatched_weights(hosts, weighted_props)
 
       expect(logger).not_to have_received(:warn)
+    end
+
+    it 'checks the same weights once for each cluster_id' do
+      props = { weighted_random_host_weight_pairs: 'instance-9:2' }
+      selector.warn_unmatched_weights(hosts, props.merge(cluster_id: 'cluster-a'))
+      selector.warn_unmatched_weights(hosts, props.merge(cluster_id: 'cluster-a'))
+      selector.warn_unmatched_weights(hosts, props.merge(cluster_id: 'cluster-b'))
+
+      expect(logger).to have_received(:warn).twice
+    end
+
+    it 'treats an Integer cluster_id and its String form as the same cluster' do
+      props = { weighted_random_host_weight_pairs: 'instance-9:2' }
+      selector.warn_unmatched_weights(hosts, props.merge(cluster_id: 1))
+      selector.warn_unmatched_weights(hosts, props.merge(cluster_id: '1'))
+
+      expect(logger).to have_received(:warn).once
     end
 
     it 'does nothing without weights' do

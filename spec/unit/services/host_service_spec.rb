@@ -137,7 +137,7 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Services::HostService do
       end
 
       after do
-        AwsAdvancedRubyDriverWrapper::Host::HostWeightPairs.clear_warnings
+        AwsAdvancedRubyDriverWrapper::Host::HostWeightPairs.clear_checked_values
         AwsAdvancedRubyDriverWrapper::Host::RoundRobinHostSelector.clear_cache
       end
 
@@ -646,7 +646,7 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Services::HostService do
       expect(described_class.availability_strategies).to be_empty
     end
 
-    it 'forgets which host weight pairs have been warned about' do
+    it 'forgets which host weight pairs have been checked' do
       logger = AwsAdvancedRubyDriverWrapper.logger
       allow(logger).to receive(:warn)
       warn = -> { AwsAdvancedRubyDriverWrapper::Host::HostWeightPairs.warn_unmatched('instance-9:2', [writer], :weight_pairs) }
@@ -657,7 +657,7 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Services::HostService do
 
       expect(logger).to have_received(:warn).twice
     ensure
-      AwsAdvancedRubyDriverWrapper::Host::HostWeightPairs.clear_warnings
+      AwsAdvancedRubyDriverWrapper::Host::HostWeightPairs.clear_checked_values
     end
   end
 

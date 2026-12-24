@@ -49,7 +49,7 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Host::RoundRobinHostSelector do
 
   after do
     described_class.clear_cache
-    AwsAdvancedRubyDriverWrapper::Host::HostWeightPairs.clear_warnings
+    AwsAdvancedRubyDriverWrapper::Host::HostWeightPairs.clear_checked_values
   end
 
   # @return [Array<String>] the host names selected by +count+ consecutive selections

@@ -26,9 +26,10 @@ module AwsAdvancedRubyDriverWrapper
       PAIR_PATTERN = %r{\A(?<host>[^:/?#]*):(?<weight>\d*)\z}
       WEIGHT_PATTERN = /\A\d+\z/
 
-      # The [property name, configured value] pairs already warned about by {warn_unmatched}.
-      WARNED_VALUES = Concurrent::Set.new
-      private_constant :WARNED_VALUES
+      # The [property name, configured value, cluster ID] triples {warn_unmatched} has already checked, whether or not
+      # it warned.
+      CHECKED_VALUES = Concurrent::Set.new
+      private_constant :CHECKED_VALUES
 
       module_function
 
@@ -63,34 +64,41 @@ module AwsAdvancedRubyDriverWrapper
         weight
       end
 
-      # Logs a warning when configured weights name hosts that are not in the cluster topology, since their weights
-      # then have no effect, for example because of a typo. Warns once per property value, so the log isn't repeated
-      # on every selection. Only hosts discovered from the topology carry an instance ID, so until one is present (for
-      # example before the topology is first loaded) nothing is checked, rather than reporting every name.
+      # Logs a warning when configured weights name hosts that match no instance ID or host name in the cluster
+      # topology, since their weights then have no effect, for example because of a typo. Each property value is
+      # checked only once per cluster, against its topology at the time, so later selections cost a single set lookup;
+      # hosts that join or leave the cluster afterwards aren't re-checked. Only hosts discovered from the topology carry
+      # an instance ID, so until one is present (for example before the topology is first loaded) nothing is checked,
+      # rather than reporting every name.
       #
       # @param value [String, nil] the configured property value. nil or an empty string configures no weights.
       # @param topology [Array<HostInfo>] every host in the cluster, not only the ones a selection is made from.
       # @param name [String, Symbol] the property name, used in the warning.
-      # @param match_host_names [Boolean] whether configured names may also match host names, not only instance IDs.
+      # @param cluster_id [String, nil] the cluster the topology belongs to, so each cluster using a value is checked.
       # @raise [ArgumentError] if +value+ is malformed, as {parse} does.
-      def warn_unmatched(value, topology, name, match_host_names: false)
-        warned_key = [name.to_s, value.to_s]
-        return if value.to_s.empty? || WARNED_VALUES.include?(warned_key) || topology.none?(&:id)
+      def warn_unmatched(value, topology, name, cluster_id: nil)
+        checked_key = [name.to_s, value.to_s, cluster_id]
+        return if value.to_s.empty? || CHECKED_VALUES.include?(checked_key) || topology.none?(&:id)
 
-        known = topology.flat_map { |host| [host.id, (host.host if match_host_names)] }.compact.to_set(&:downcase)
-        unmatched = parse(value, name).keys.reject { |host| known.include?(host.downcase) }
-        return if unmatched.empty? || !WARNED_VALUES.add?(warned_key)
+        # Parsed before the value is claimed, so a malformed value raises every time rather than only the first.
+        weights = parse(value, name)
+        # Claimed before checking, so that only one of several threads selecting at once does the check.
+        return unless CHECKED_VALUES.add?(checked_key)
+
+        known = topology.flat_map { |host| [host.id, host.host] }.compact.to_set(&:downcase)
+        unmatched = weights.keys.reject { |host| known.include?(host.downcase) }
+        return if unmatched.empty?
 
         AwsAdvancedRubyDriverWrapper.logger.warn(
           "#{name} names hosts that are not in the current cluster topology, so their weights have no effect: " \
-          "#{unmatched.join(', ')}. Known instance IDs#{' (host names are also accepted)' if match_host_names}: " \
+          "#{unmatched.join(', ')}. Known instance IDs (host names are also accepted): " \
           "#{topology.filter_map(&:id).sort.join(', ')}. Names are matched case-insensitively."
         )
       end
 
-      # Forgets which configured values {warn_unmatched} has warned about, so they are warned about again.
-      def clear_warnings
-        WARNED_VALUES.clear
+      # Forgets which configured values {warn_unmatched} has checked, so they are checked, and warned about, again.
+      def clear_checked_values
+        CHECKED_VALUES.clear
       end
 
       def invalid_pairs_error(name, value)
