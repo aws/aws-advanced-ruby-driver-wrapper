@@ -155,61 +155,62 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Utils::Parser::SqlParser do
     end
   end
 
-  describe '#column_parameter_mapping' do
+  describe '#analyze_sql parameter_column_names' do
     it 'reads a versioned comment for the server version it is given' do
       sql = 'INSERT INTO users (name, ssn) VALUES (? /*!80030 + ? */, ?)'
 
-      expect(mysql_parser.column_parameter_mapping(sql, server_version: 80_039)).to eq({ 3 => 'ssn' })
-      expect(mysql_parser.column_parameter_mapping(sql, server_version: 80_028)).to eq({ 1 => 'name', 2 => 'ssn' })
+      expect(mysql_parser.analyze_sql(sql, server_version: 80_039).parameter_column_names).to eq({ 3 => 'ssn' })
+      expect(mysql_parser.analyze_sql(sql, server_version: 80_028).parameter_column_names).to eq({ 1 => 'name', 2 => 'ssn' })
     end
 
     it 'maps SET columns only for UPDATE' do
-      expect(mysql_parser.column_parameter_mapping('UPDATE users SET ssn = ?, email = ? WHERE id = ?')).to eq({ 1 => 'ssn', 2 => 'email' })
+      sql = 'UPDATE users SET ssn = ?, email = ? WHERE id = ?'
+      expect(mysql_parser.analyze_sql(sql).parameter_column_names).to eq({ 1 => 'ssn', 2 => 'email' })
     end
 
     it 'maps a single SET column for UPDATE' do
-      expect(mysql_parser.column_parameter_mapping('UPDATE customers SET name = ? WHERE id = ?')).to eq({ 1 => 'name' })
+      expect(mysql_parser.analyze_sql('UPDATE customers SET name = ? WHERE id = ?').parameter_column_names).to eq({ 1 => 'name' })
     end
 
     it 'maps multiple SET columns for UPDATE' do
       sql = 'UPDATE products SET name = ?, price = ?, description = ? WHERE category = ?'
-      expect(mysql_parser.column_parameter_mapping(sql)).to eq({ 1 => 'name', 2 => 'price', 3 => 'description' })
+      expect(mysql_parser.analyze_sql(sql).parameter_column_names).to eq({ 1 => 'name', 2 => 'price', 3 => 'description' })
     end
 
     it 'maps SET columns even when WHERE uses a literal' do
       sql = 'UPDATE customers SET name = ?, ssn = ? WHERE id = 123'
-      expect(mysql_parser.column_parameter_mapping(sql)).to eq({ 1 => 'name', 2 => 'ssn' })
+      expect(mysql_parser.analyze_sql(sql).parameter_column_names).to eq({ 1 => 'name', 2 => 'ssn' })
     end
 
     it 'maps WHERE columns only for SELECT' do
-      expect(mysql_parser.column_parameter_mapping('SELECT ssn FROM users WHERE name = ?')).to eq({ 1 => 'name' })
+      expect(mysql_parser.analyze_sql('SELECT ssn FROM users WHERE name = ?').parameter_column_names).to eq({ 1 => 'name' })
     end
 
     it 'maps multiple WHERE columns for SELECT' do
       sql = 'SELECT ssn, email FROM users WHERE name = ? AND age = ?'
-      expect(mysql_parser.column_parameter_mapping(sql)).to eq({ 1 => 'name', 2 => 'age' })
+      expect(mysql_parser.analyze_sql(sql).parameter_column_names).to eq({ 1 => 'name', 2 => 'age' })
     end
 
     it 'returns empty for SELECT with no ?' do
-      expect(mysql_parser.column_parameter_mapping("SELECT ssn FROM users WHERE name = 'John'")).to eq({})
+      expect(mysql_parser.analyze_sql("SELECT ssn FROM users WHERE name = 'John'").parameter_column_names).to eq({})
     end
 
     it 'maps the column list for INSERT' do
       sql = 'INSERT INTO customers (name, ssn, credit_card, email) VALUES (?, ?, ?, ?)'
       expected = { 1 => 'name', 2 => 'ssn', 3 => 'credit_card', 4 => 'email' }
-      expect(mysql_parser.column_parameter_mapping(sql)).to eq(expected)
+      expect(mysql_parser.analyze_sql(sql).parameter_column_names).to eq(expected)
     end
 
     it 'returns empty for DELETE' do
-      expect(mysql_parser.column_parameter_mapping('DELETE FROM users WHERE id = ?')).to eq({})
+      expect(mysql_parser.analyze_sql('DELETE FROM users WHERE id = ?').parameter_column_names).to eq({})
     end
 
     it 'returns empty for nil' do
-      expect(mysql_parser.column_parameter_mapping(nil)).to eq({})
+      expect(mysql_parser.analyze_sql(nil).parameter_column_names).to eq({})
     end
 
     it 'returns empty for empty string' do
-      expect(mysql_parser.column_parameter_mapping('')).to eq({})
+      expect(mysql_parser.analyze_sql('').parameter_column_names).to eq({})
     end
   end
 
@@ -322,7 +323,7 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Utils::Parser::SqlParser do
       end
     end
 
-    describe '#column_parameter_mapping' do
+    describe '#analyze_sql parameter_column_names' do
       it 'maps the column list for INSERT' do
         allow(PgQuery).to receive(:parse).and_return(
           pg_stmt(insert_stmt: { relation: { relname: 'users' },
@@ -333,7 +334,8 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Utils::Parser::SqlParser do
                                                      { param_ref: { number: 2 } }] } }
                                  ] } } })
         )
-        expect(pg_parser.column_parameter_mapping('INSERT INTO users (name, email) VALUES ($1, $2)')).to eq({ 1 => 'name', 2 => 'email' })
+        sql = 'INSERT INTO users (name, email) VALUES ($1, $2)'
+        expect(pg_parser.analyze_sql(sql).parameter_column_names).to eq({ 1 => 'name', 2 => 'email' })
       end
 
       it 'maps SET columns only for UPDATE' do
@@ -352,8 +354,8 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Utils::Parser::SqlParser do
                     }
                   })
         )
-        expect(pg_parser.column_parameter_mapping('UPDATE users SET name = $1, email = $2 WHERE id = $3')).to eq({ 1 => 'name',
-                                                                                                                   2 => 'email' })
+        sql = 'UPDATE users SET name = $1, email = $2 WHERE id = $3'
+        expect(pg_parser.analyze_sql(sql).parameter_column_names).to eq({ 1 => 'name', 2 => 'email' })
       end
 
       it 'maps WHERE columns only for SELECT' do
@@ -369,18 +371,18 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Utils::Parser::SqlParser do
                     locking_clause: []
                   })
         )
-        expect(pg_parser.column_parameter_mapping('SELECT ssn FROM users WHERE name = $1')).to eq({ 1 => 'name' })
+        expect(pg_parser.analyze_sql('SELECT ssn FROM users WHERE name = $1').parameter_column_names).to eq({ 1 => 'name' })
       end
 
       it 'returns empty for DELETE' do
         allow(PgQuery).to receive(:parse).and_return(
           pg_stmt(delete_stmt: { relation: { relname: 'users' }, where_clause: nil })
         )
-        expect(pg_parser.column_parameter_mapping('DELETE FROM users WHERE id = $1')).to eq({})
+        expect(pg_parser.analyze_sql('DELETE FROM users WHERE id = $1').parameter_column_names).to eq({})
       end
 
       it 'returns empty for nil' do
-        expect(pg_parser.column_parameter_mapping(nil)).to eq({})
+        expect(pg_parser.analyze_sql(nil).parameter_column_names).to eq({})
       end
     end
   end
