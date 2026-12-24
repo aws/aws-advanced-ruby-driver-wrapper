@@ -47,7 +47,10 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Host::RoundRobinHostSelector do
   let(:default_props) { {} }
   let(:weighted_props) { { round_robin_host_weight_pairs: 'instance-0:1,instance-1:3,instance-2:2,instance-3:1' } }
 
-  after { described_class.clear_cache }
+  after do
+    described_class.clear_cache
+    AwsAdvancedRubyDriverWrapper::Host::HostWeightPairs.clear_checked_values
+  end
 
   # @return [Array<String>] the host names selected by +count+ consecutive selections
   def select_hosts(hosts, props, count, role: host_role::READER)
@@ -134,10 +137,41 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Host::RoundRobinHostSelector do
       expect(select_hosts(hosts123, props, 8)).to eq(%w[host-1 host-1 host-1 host-2 host-2 host-3 host-3 host-1])
     end
 
+    it 'matches weights by host name as well as by instance ID, whatever the case' do
+      props = { round_robin_host_weight_pairs: 'HOST-1:3,host-2:2' }
+
+      expect(select_hosts(hosts123, props, 7)).to eq(%w[host-1 host-1 host-1 host-2 host-2 host-3 host-1])
+    end
+
+    it 'matches weights by host name for hosts without an instance ID' do
+      hosts = %w[host-a host-b].map { |name| AwsAdvancedRubyDriverWrapper::Host::HostInfo.new(host: name, role: host_role::READER) }
+
+      expect(select_hosts(hosts, { round_robin_host_weight_pairs: 'HOST-A:2' }, 4)).to eq(%w[host-a host-a host-b host-a])
+    end
+
+    it 'prefers the weight keyed by instance ID over the one keyed by host name' do
+      props = { round_robin_host_weight_pairs: 'host-1:3,instance-1:2' }
+
+      expect(select_hosts(hosts123, props, 4)).to eq(%w[host-1 host-1 host-2 host-3])
+    end
+
     it 'accepts whitespace around the host names' do
       props = { round_robin_host_weight_pairs: ' instance-1 :2, instance-2:1' }
 
       expect(select_hosts(hosts123, props, 4)).to eq(%w[host-1 host-1 host-2 host-3])
+    end
+
+    it 'matches configured instance IDs case-insensitively' do
+      props = { round_robin_host_weight_pairs: 'INSTANCE-1:2,Instance-2:3' }
+
+      expect(select_hosts(hosts123, props, 7)).to eq(%w[host-1 host-1 host-2 host-2 host-2 host-3 host-1])
+    end
+
+    it 'matches host instance IDs case-insensitively' do
+      upper = AwsAdvancedRubyDriverWrapper::Host::HostInfo.new(host: 'host-1', port: 5432, role: host_role::READER, id: 'INSTANCE-1')
+      props = { round_robin_host_weight_pairs: 'instance-1:2' }
+
+      expect(select_hosts([upper, reader2], props, 4)).to eq(%w[host-1 host-1 host-2 host-1])
     end
 
     it 'uses the default weight for hosts without an instance ID' do
@@ -278,6 +312,42 @@ RSpec.describe AwsAdvancedRubyDriverWrapper::Host::RoundRobinHostSelector do
 
       # 300 selections over a cycle of 6 (weights 3, 2, 1) is exactly 50 cycles.
       expect(counts).to eq('host-1' => 150, 'host-2' => 100, 'host-3' => 50)
+    end
+  end
+
+  describe '#warn_unmatched_weights' do
+    let(:logger) { AwsAdvancedRubyDriverWrapper.logger }
+
+    before { allow(logger).to receive(:warn) }
+
+    it 'warns once about configured names that are not in the topology' do
+      props = { round_robin_host_weight_pairs: 'instance-0:2,INSTANCE-1:3,instance-9:2' }
+      2.times { selector.warn_unmatched_weights(hosts123, props) }
+
+      expect(logger).to have_received(:warn).once.with(
+        /\Around_robin_host_weight_pairs .* no effect: instance-9\. Known instance IDs .*: instance-0, instance-1, instance-2, instance-3\./
+      )
+    end
+
+    it 'matches host names as well as instance IDs' do
+      selector.warn_unmatched_weights(hosts123, { round_robin_host_weight_pairs: 'HOST-1:2,instance-2:3' })
+      expect(logger).not_to have_received(:warn)
+
+      selector.warn_unmatched_weights(hosts123, { round_robin_host_weight_pairs: 'host-9:2' })
+      expect(logger).to have_received(:warn).with(/no effect: host-9\. Known instance IDs \(host names are also accepted\): /)
+    end
+
+    it 'does nothing without weights' do
+      selector.warn_unmatched_weights(hosts123, nil)
+      selector.warn_unmatched_weights(hosts123, {})
+
+      expect(logger).not_to have_received(:warn)
+    end
+
+    it 'does not warn while selecting, even from only some of the named hosts' do
+      selector.select_host([reader2], host_role::READER, { round_robin_host_weight_pairs: 'instance-1:2' })
+
+      expect(logger).not_to have_received(:warn)
     end
   end
 end

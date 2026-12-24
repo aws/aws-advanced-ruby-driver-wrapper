@@ -22,9 +22,9 @@ require_relative '../utils/storage/expiration_cache'
 module AwsAdvancedRubyDriverWrapper
   module Host
     # Selects the eligible hosts in turn, in order of host name. A host with a weight of N is selected N times in
-    # a row before the cycle moves on to the next host. Weights are keyed by instance ID and configured with
-    # {PropertyDefinition::ROUND_ROBIN_HOST_WEIGHT_PAIRS}; any other host gets
-    # {PropertyDefinition::ROUND_ROBIN_DEFAULT_WEIGHT}.
+    # a row before the cycle moves on to the next host. Weights are configured with
+    # {PropertyDefinition::ROUND_ROBIN_HOST_WEIGHT_PAIRS}, keyed by instance ID or host name and matched
+    # case-insensitively, since both are; any other host gets {PropertyDefinition::ROUND_ROBIN_DEFAULT_WEIGHT}.
     #
     # The position in the cycle is shared process-wide by every caller that selects from an overlapping set of
     # hosts, and is forgotten after {CACHE_TTL_SEC} without a selection. Every connection to a cluster should use the
@@ -75,6 +75,20 @@ module AwsAdvancedRubyDriverWrapper
         end
       end
 
+      # Checks, once per configured value and +cluster_id+, whether the weights in +props+ name hosts that match no
+      # instance ID or host name in +topology+, and logs a warning if so. Called with the whole topology, since a
+      # selection may be made from only some of its hosts.
+      #
+      # @param topology [Array<HostInfo>] every host in the cluster.
+      # @param props [Hash, Concurrent::Map, nil] connection properties holding the round robin weights.
+      def warn_unmatched_weights(topology, props)
+        return if props.nil?
+
+        property = PropertyDefinition::ROUND_ROBIN_HOST_WEIGHT_PAIRS
+        cluster_id = PropertyDefinition::CLUSTER_ID.get_string(props)
+        HostWeightPairs.warn_unmatched(property.get(props), topology, property.name, cluster_id:)
+      end
+
       private
 
       def next_host(state, eligible_hosts)
@@ -84,7 +98,8 @@ module AwsAdvancedRubyDriverWrapper
         return eligible_hosts[last_index].tap { state.remaining_weight -= 1 } if last_index && state.remaining_weight.positive?
 
         target = last_index ? eligible_hosts[(last_index + 1) % eligible_hosts.size] : eligible_hosts.first
-        state.remaining_weight = state.weights.fetch(target.id, state.default_weight) - 1
+        weight = state.weights.fetch(target.id&.downcase) { state.weights.fetch(target.host.downcase, state.default_weight) }
+        state.remaining_weight = weight - 1
         target
       end
 
@@ -107,7 +122,8 @@ module AwsAdvancedRubyDriverWrapper
 
         weight_pairs = changed_value(PropertyDefinition::ROUND_ROBIN_HOST_WEIGHT_PAIRS, props, state.weight_pairs_value)
         default_weight = changed_value(PropertyDefinition::ROUND_ROBIN_DEFAULT_WEIGHT, props, state.default_weight_value)
-        weights = weight_pairs && HostWeightPairs.parse(weight_pairs, PropertyDefinition::ROUND_ROBIN_HOST_WEIGHT_PAIRS.name)
+        weights = weight_pairs &&
+                  HostWeightPairs.parse(weight_pairs, PropertyDefinition::ROUND_ROBIN_HOST_WEIGHT_PAIRS.name).transform_keys(&:downcase)
         parsed_default = default_weight && HostWeightPairs.parse_weight(default_weight, PropertyDefinition::ROUND_ROBIN_DEFAULT_WEIGHT.name)
 
         if weights

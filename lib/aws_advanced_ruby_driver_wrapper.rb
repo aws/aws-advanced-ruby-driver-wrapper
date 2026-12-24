@@ -81,6 +81,7 @@ module AwsAdvancedRubyDriverWrapper
     Services::HostService.clear_id_cache
     Services::HostService.clear_availability_caches
     Host::RoundRobinHostSelector.clear_cache
+    Host::HostWeightPairs.clear_checked_values
     Host::FastestResponseSelector.clear_cache
     Plugins::FailoverPlugin::MISSING_PATTERN_WARNED_HOSTS.clear if defined?(Plugins::FailoverPlugin)
   end
