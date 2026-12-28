@@ -39,13 +39,13 @@ end
 
 group :test do
   gem 'aws-sdk-kms'
-  gem 'aws-sdk-rds', '~> 1.343.0'
+  gem 'aws-sdk-rds', '~> 1.344.0'
   gem 'aws-sdk-secretsmanager'
   gem 'debug'
   gem 'dotenv'
   gem 'opentelemetry-exporter-otlp'
-  gem 'opentelemetry-exporter-otlp-metrics', '~> 0.15.1'
-  gem 'opentelemetry-metrics-sdk', '~> 0.24.0'
+  gem 'opentelemetry-exporter-otlp-metrics', '~> 0.15.2'
+  gem 'opentelemetry-metrics-sdk', '~> 0.24.1'
   gem 'opentelemetry-propagator-xray'
   gem 'opentelemetry-sdk'
   gem 'rspec'
